@@ -1,9 +1,12 @@
-# faster-whisper AudioPen (local)
+# Pensieve
 
-A fully local, privacy-friendly clone of [AudioPen](https://audiopen.ai/): speak into your browser, get a
-**faithful transcript** from [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3`, then let a
-**local LLM** ([Ollama](https://ollama.com)) rewrite it into clean notes, and save them straight into your
-**Obsidian** vault. Comes with a lightweight native **Windows System Tray** launcher.
+Local voice notes, in the spirit of [AudioPen](https://audiopen.ai/). Speak into your browser and Pensieve:
+
+1. **transcribes** your words faithfully with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3`;
+2. **rewrites** the transcript into clean notes with a local LLM through [Ollama](https://ollama.com);
+3. **exports** the result as a Markdown note straight into your **Obsidian** vault.
+
+Comes with a lightweight native **Windows System Tray** launcher.
 
 Nothing leaves your machine: audio, transcripts and notes stay on `localhost`.
 
@@ -46,8 +49,8 @@ Nothing leaves your machine: audio, transcripts and notes stay on `localhost`.
 ## Quick start
 
 ```powershell
-git clone https://github.com/SirAlbertoC/faster-whisper.git
-cd faster-whisper
+git clone https://github.com/SirAlbertoC/Pensieve.git
+cd Pensieve
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
