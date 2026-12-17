@@ -14,6 +14,8 @@ Servito su http://localhost:8000.
 - GET  /api/obsidian/config    vault e sottocartella predefiniti (variabili d'ambiente)
 - POST /api/obsidian/markdown  genera la nota Markdown per Obsidian senza salvarla (per il download)
 - POST /api/obsidian/save      scrive la nota .md nel vault Obsidian locale
+- GET  /api/logs/recent  ultime righe di log (query: level=ALL|INFO|WARN|ERROR, limit, after) — solo da localhost
+- GET  /api/logs/stream  log in tempo reale via Server-Sent Events (riprende da Last-Event-ID) — solo da localhost
 
 Avvio:    python app.py --port 8000 --model large-v3 --language it
 LLM:      variabili d'ambiente LLM_BASE_URL (default http://localhost:11434), LLM_MODEL (default qwen2.5:7b)
@@ -27,6 +29,7 @@ import asyncio
 import difflib
 import gc
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -96,6 +99,113 @@ log = logging.getLogger("whisper-live")
 
 
 # --------------------------------------------------------------------------- #
+# Log in tempo reale per il terminale della pagina (buffer recente + SSE)
+# --------------------------------------------------------------------------- #
+LOG_BUFFER_SIZE = 300
+LOG_CLIENT_QUEUE = 1000  # righe in attesa per un client lento: oltre si scartano le più vecchie
+LOG_MAX_MESSAGE = 8000
+LOG_LEVEL_NAMES = {"WARNING": "WARN", "CRITICAL": "ERROR", "FATAL": "ERROR"}
+LOG_LEVEL_MIN = {"ALL": 0, "DEBUG": 10, "INFO": 20, "WARN": 30, "WARNING": 30, "ERROR": 40}
+
+
+def _offer(q: asyncio.Queue, entry: dict) -> None:
+    """Eseguita nel loop del client: mai bloccante, scarta la riga più vecchia se la coda è piena."""
+    if q.full():
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    q.put_nowait(entry)
+
+
+class LogBroadcaster(logging.Handler):
+    """Tiene le ultime righe di log e le inoltra ai client SSE. Thread-safe: i log arrivano anche dai thread
+    di asyncio.to_thread (trascrizione, LLM, Obsidian); la consegna passa da call_soon_threadsafe, quindi
+    chi scrive un log non aspetta mai un client."""
+
+    def __init__(self, capacity: int = LOG_BUFFER_SIZE):
+        super().__init__(level=logging.INFO)
+        self.buffer: deque = deque(maxlen=capacity)
+        self.seq = 0
+        self.boot = format(time.time_ns(), "x")  # cambia a ogni avvio: gli id ripartono da 1
+        self.closed = False
+        self._mutex = threading.Lock()
+        self._subscribers: set = set()
+        self._fmt = logging.Formatter()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+            if len(message) > LOG_MAX_MESSAGE:
+                message = message[:LOG_MAX_MESSAGE] + " …"
+            exc = self._fmt.formatException(record.exc_info) if record.exc_info else ""
+            entry = {
+                "ts": datetime.fromtimestamp(record.created).isoformat(timespec="milliseconds"),
+                "level": LOG_LEVEL_NAMES.get(record.levelname, record.levelname),
+                "levelno": record.levelno,
+                "logger": record.name,
+                "message": message,
+                "exc": exc[-LOG_MAX_MESSAGE:],
+            }
+        except Exception:
+            self.handleError(record)
+            return
+        with self._mutex:
+            self.seq += 1
+            entry["id"] = self.seq
+            self.buffer.append(entry)
+            subscribers = list(self._subscribers)
+        for loop, q in subscribers:
+            try:
+                loop.call_soon_threadsafe(_offer, q, entry)
+            except RuntimeError:  # loop già chiuso
+                pass
+
+    def recent(self, after: int = 0, min_level: int = 0, limit: int = LOG_BUFFER_SIZE) -> list[dict]:
+        with self._mutex:
+            items = [e for e in self.buffer if e["id"] > after and e["levelno"] >= min_level]
+        return items[-limit:] if limit else []
+
+    def subscribe(self, after: int) -> tuple[asyncio.Queue, list[dict]]:
+        """Registra un client e restituisce in modo atomico le righe già nel buffer: nessuna persa né doppia."""
+        q: asyncio.Queue = asyncio.Queue(maxsize=LOG_CLIENT_QUEUE)
+        key = (asyncio.get_running_loop(), q)
+        with self._mutex:
+            backlog = [e for e in self.buffer if e["id"] > after]
+            self._subscribers.add(key)
+        return q, backlog
+
+    def unsubscribe(self, q: asyncio.Queue) -> None:
+        with self._mutex:
+            self._subscribers = {s for s in self._subscribers if s[1] is not q}
+
+    def parse_event_id(self, value: str | None) -> int:
+        """Last-Event-ID ha la forma "<boot>-<seq>": se il server è stato riavviato si riparte dall'inizio."""
+        if not value:
+            return 0
+        boot, _, seq = value.strip().partition("-")
+        if boot != self.boot or not seq.isdigit():
+            return 0
+        n = int(seq)
+        return n if n <= self.seq else 0
+
+
+LOG_BROADCASTER = LogBroadcaster()
+
+
+def install_log_broadcaster() -> None:
+    """Collega il broadcaster al logger root e a "uvicorn" (che non propaga al root). Da richiamare dopo che
+    uvicorn ha configurato i suoi logger: il suo dictConfig sostituisce gli handler esistenti."""
+    for name in ("", "uvicorn"):
+        logger = logging.getLogger(name)
+        if LOG_BROADCASTER not in logger.handlers:
+            logger.addHandler(LOG_BROADCASTER)
+
+
+install_log_broadcaster()
+
+
+# --------------------------------------------------------------------------- #
 # CUDA su Windows: rende visibili le DLL dei pacchetti pip nvidia-* (opzionali)
 # --------------------------------------------------------------------------- #
 def register_nvidia_dlls() -> None:
@@ -125,8 +235,8 @@ try:
     import ctranslate2
     from faster_whisper import WhisperModel
     from faster_whisper.utils import available_models
-    from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-    from fastapi.responses import FileResponse, JSONResponse
+    from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+    from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
     import uvicorn
 except ImportError as exc:  # messaggio chiaro invece di un traceback criptico
     sys.stderr.write(_MISSING.format(exc=exc))
@@ -936,10 +1046,117 @@ async def lifespan(_: FastAPI):
     if ENGINE is None:  # avvio tramite "uvicorn app:app" invece di "python app.py"
         ENGINE = Engine(Settings())
         await asyncio.to_thread(ENGINE.load)
+    install_log_broadcaster()  # uvicorn può aver riconfigurato i suoi logger nel frattempo
+    LOG_BROADCASTER.closed = False
     yield
+    # Rete di sicurezza: uvicorn esegue questo blocco solo dopo aver atteso la chiusura delle connessioni,
+    # quindi gli stream vengono chiusi prima, da ExitAwareServer.handle_exit (avvio con "python app.py").
+    LOG_BROADCASTER.closed = True
 
 
 app = FastAPI(title="faster-whisper live", lifespan=lifespan)
+
+
+# --------------------------------------------------------------------------- #
+# Endpoint dei log: solo dalla macchina locale e dalla pagina stessa
+# --------------------------------------------------------------------------- #
+def _is_loopback(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
+
+
+def check_log_access(request: Request) -> None:
+    """I log contengono testo trascritto e percorsi del vault. Si accettano solo:
+    - client loopback (anche se il server ascolta su 0.0.0.0, la LAN non li vede);
+    - Host locale o IP letterale (blocca il DNS rebinding: un dominio esterno che punta a 127.0.0.1);
+    - Origin, se presente, uguale all'host (un altro sito aperto nel browser non può leggerli)."""
+    client = request.client.host if request.client else None
+    if not _is_loopback(client):
+        raise HTTPException(status_code=403, detail="I log sono disponibili solo dalla macchina locale.")
+    host = request.headers.get("host", "")
+    hostname = urllib.parse.urlsplit("//" + host).hostname or ""
+    if hostname != "localhost":
+        try:
+            ipaddress.ip_address(hostname)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Host non consentito per i log.")
+    origin = request.headers.get("origin")
+    if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host.lower():
+        raise HTTPException(status_code=403, detail="Richiesta da un'altra origine rifiutata.")
+
+
+def _min_level(level: str | None) -> int:
+    key = (level or "ALL").strip().upper()
+    if key not in LOG_LEVEL_MIN:
+        raise HTTPException(status_code=400, detail="Livello non valido: usa ALL, INFO, WARN o ERROR.")
+    return LOG_LEVEL_MIN[key]
+
+
+def _public_entry(e: dict) -> dict:
+    return {k: v for k, v in e.items() if k != "levelno"}
+
+
+@app.get("/api/logs/recent")
+async def logs_recent(request: Request, level: str | None = Query(default=None),
+                      limit: int = Query(default=LOG_BUFFER_SIZE, ge=1, le=LOG_BUFFER_SIZE),
+                      after: int = Query(default=0, ge=0)):
+    check_log_access(request)
+    entries = LOG_BROADCASTER.recent(after=after, min_level=_min_level(level), limit=limit)
+    return {
+        "boot": LOG_BROADCASTER.boot,
+        "last_id": LOG_BROADCASTER.seq,
+        "capacity": LOG_BUFFER_SIZE,
+        "entries": [_public_entry(e) for e in entries],
+    }
+
+
+LOG_HEARTBEAT_SECONDS = 15.0
+
+
+def _sse(entry: dict) -> str:
+    data = json.dumps(_public_entry(entry), ensure_ascii=False)
+    return f"id: {LOG_BROADCASTER.boot}-{entry['id']}\nevent: log\ndata: {data}\n\n"
+
+
+@app.get("/api/logs/stream")
+async def logs_stream(request: Request, last_event_id: str | None = Header(default=None, alias="Last-Event-ID")):
+    """Server-Sent Events: prima le righe nel buffer successive a Last-Event-ID, poi quelle nuove.
+    L'evento "hello" porta l'id di avvio: se cambia, la pagina sa che il server è stato riavviato."""
+    check_log_access(request)
+    after = LOG_BROADCASTER.parse_event_id(last_event_id)
+    q, backlog = LOG_BROADCASTER.subscribe(after)
+
+    async def events():
+        try:
+            hello = {"boot": LOG_BROADCASTER.boot, "last_id": LOG_BROADCASTER.seq, "capacity": LOG_BUFFER_SIZE,
+                     "resumed": after > 0}
+            yield f"retry: 3000\nevent: hello\ndata: {json.dumps(hello)}\n\n"
+            for entry in backlog:
+                yield _sse(entry)
+            last_beat = time.monotonic()
+            while not LOG_BROADCASTER.closed:
+                try:
+                    # Attesa breve: così lo stream si accorge dell'arresto del server entro ~1 s.
+                    entry = await asyncio.wait_for(q.get(), timeout=1.0)
+                except asyncio.TimeoutError:
+                    if time.monotonic() - last_beat >= LOG_HEARTBEAT_SECONDS:
+                        last_beat = time.monotonic()
+                        yield ": ping\n\n"
+                    continue
+                yield _sse(entry)
+                last_beat = time.monotonic()
+            yield "event: bye\ndata: {}\n\n"
+        finally:  # anche quando Starlette cancella il generatore perché il client si è disconnesso
+            LOG_BROADCASTER.unsubscribe(q)
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
 
 
 @app.get("/")
@@ -986,6 +1203,9 @@ async def set_model(request: Request):
         raise HTTPException(status_code=400, detail='Corpo atteso: {"model": "large-v3"}')
     if eng.loading:
         raise HTTPException(status_code=409, detail=f"Caricamento di '{eng.loading}' già in corso, attendi.")
+    if name != eng.model_name:
+        log.info("Cambio modello Whisper richiesto: '%s' -> '%s' (attende la fine delle trascrizioni in corso)",
+                 eng.model_name, name)
     try:
         await asyncio.to_thread(eng.switch_model, name)
     except ValueError as exc:
@@ -1121,6 +1341,7 @@ async def obsidian_save(request: Request):
         note = parse_note_request(data)
         vault, folder = resolve_note_dir(vault_path, subfolder)
         title, filename, markdown = build_obsidian_note(note, datetime.now())
+        log.info("Salvataggio nota Obsidian: '%s' in %s (%d caratteri)", filename, folder, len(markdown))
         path = await asyncio.to_thread(save_note_file, vault, folder, filename, markdown)
     except NoteError as exc:
         log.warning("Salvataggio Obsidian rifiutato: %s", exc)
@@ -1332,6 +1553,15 @@ def parse_args() -> Settings:
                     a.rms_threshold, a.silence, a.max_segment)
 
 
+class ExitAwareServer(uvicorn.Server):
+    """Chiude gli stream dei log appena arriva Ctrl+C. Uvicorn aspetta che tutte le connessioni finiscano prima
+    di eseguire lo shutdown del lifespan: uno stream SSE aperto lo bloccherebbe per sempre."""
+
+    def handle_exit(self, sig, frame) -> None:
+        LOG_BROADCASTER.closed = True
+        super().handle_exit(sig, frame)
+
+
 def main() -> None:
     global ENGINE
     settings = parse_args()
@@ -1360,7 +1590,8 @@ def main() -> None:
     log.info("Server pronto:  http://%s:%d   (Ctrl+C per fermare)", shown_host, settings.port)
     try:
         config = uvicorn.Config(app, log_level="warning", ws_max_size=MAX_WS_CHUNK_BYTES * 2)
-        uvicorn.Server(config).run(sockets=sockets)
+        install_log_broadcaster()  # dopo Config: il dictConfig di uvicorn sostituisce gli handler di "uvicorn"
+        ExitAwareServer(config).run(sockets=sockets)
     except KeyboardInterrupt:
         pass
     log.info("Server arrestato.")

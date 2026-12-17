@@ -46,8 +46,8 @@ Nothing leaves your machine: audio, transcripts and notes stay on `localhost`.
 ## Quick start
 
 ```powershell
-git clone https://github.com/<your-user>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/SirAlbertoC/faster-whisper.git
+cd faster-whisper
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
@@ -208,3 +208,39 @@ examples/mic_cli.py original terminal-only prototype (needs `pip install soundde
 ## License
 
 [MIT](LICENSE)
+
+## Release notes
+
+### v0.1.0
+
+First public release.
+
+**What it is**: a local voice-notes tool. Speak in the browser and get a faithful transcript from
+`faster-whisper` (`large-v3`, GPU with CPU fallback). Ollama then rewrites it in one of four styles, and you save
+the result as a Markdown note in your Obsidian vault. Nothing leaves `localhost`.
+
+**Included**
+
+- Real-time transcription over WebSocket, with Silero VAD, a glossary via `initial_prompt` and hallucination
+  filtering.
+- Ollama rewriting: *Fedele* (no LLM), *Pulizia*, *Nota* and *Punti chiave*. Any OpenAI-compatible server works.
+- Obsidian export with YAML frontmatter and the timestamped transcript in a collapsed callout. Notes are never
+  overwritten and paths are protected against traversal.
+- A vintage tape-recorder interface: a status band, a dBFS meter with the voice threshold, and reels that spin
+  while listening (they follow the audio level and stay still under `prefers-reduced-motion`). Keyboard
+  shortcuts are listed under `?`.
+- A live log terminal in the page (`/api/logs/stream`, `/api/logs/recent`), with level filters and an unread
+  badge for warnings and errors.
+- `WhisperTray.exe`, a Windows tray launcher that starts Ollama and the server hidden, shows their status and
+  shuts both down cleanly.
+
+**Install and run**
+
+```powershell
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+ollama pull qwen2.5:7b       # optional: enables the LLM styles
+WHISPER.bat                  # or WhisperTray.exe (build_tray.bat / Releases)
+```
+
+Open http://localhost:8000, press **Avvia** and speak. The first start downloads `large-v3` (~3 GB).

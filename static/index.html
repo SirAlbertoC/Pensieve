@@ -5,99 +5,318 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Trascrizione live · faster-whisper</title>
 <style>
+  /* ---- Token: registratore vintage moderno — frontale caldo, bordi netti, niente ombre ----
+     Testo e colori di stato verificati ≥ 4.5:1 sullo sfondo su cui compaiono (chiaro e scuro).
+     Semantica: --rec spia/meter di registrazione · --rec-fill superfici REC che portano testo · --proc elaborazione
+     · --ok pronto · --err errori · --warn solo avvisi reali. --display-* è il contatore a display. */
   :root {
-    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e2e0d8; --soft: #f0eee8;
-    --accent: #c2410c; --ok: #15803d; --warn: #b45309; --err: #b91c1c;
-    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    color-scheme: light;
+    --bg: #ede7d9; --panel: #f7f4ec; --soft: #e3dccb; --well: #e6dfcf; --ink: #151412; --muted: #59544a;
+    --line: #d3cbb8; --edge: #2a2824;
+    --rec: #d9480f;  --rec-fill: #b83c0b; --on-rec: #ffffff;
+    --proc: #f2c230; --on-proc: #151412; --proc-ink: #755600;
+    --ok: #1d6b38;   --ok-soft: #dfe8d6; --on-ok: #ffffff;
+    --warn: #8a4b00; --on-warn: #ffffff;
+    --err: #b0201e;  --on-err: #ffffff;
+    --display-bg: #1c1b18; --display-dim: #9a9487; --display-on: #ff8a4c;
+    --bw: 1.5px; --radius: 4px; --radius-lg: 6px;
+    /* Movimento: breve e deciso, sempre disattivato da prefers-reduced-motion. */
+    --ease: cubic-bezier(0.22, 1, 0.36, 1); --t-fast: 150ms; --t: 200ms; --t-slow: 240ms;
+    /* Tipografia: solo font di sistema, funziona offline. Serif per leggere, sans per la UI, mono per tempi/meta/log. */
+    --serif: Charter, "Iowan Old Style", Georgia, serif;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --mono: "Cascadia Mono", ui-monospace, "SF Mono", Consolas, monospace;
+    --hatch: color-mix(in srgb, var(--edge) 45%, transparent);
   }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a9890; --line: #33322e; --soft: #262624; --accent: #fb923c; }
+    :root {
+      color-scheme: dark;
+      --bg: #191815; --panel: #22201c; --soft: #2d2b26; --well: #1c1b18; --ink: #efece4; --muted: #aaa598;
+      --line: #3a3732; --edge: #6e695e;
+      --rec: #ff7a3d;  --rec-fill: #ff7a3d; --on-rec: #151412;
+      --proc: #f2c94c; --on-proc: #151412; --proc-ink: #f2c94c;
+      --ok: #6fd08f;   --ok-soft: #16291c; --on-ok: #151412;
+      --warn: #f0a94a; --on-warn: #151412;
+      --err: #ff6b70;  --on-err: #151412;
+      --display-bg: #0f0e0c; --display-dim: #8f8a7e; --display-on: #ff8a4c;
+    }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
   main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 60px; }
-  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: var(--bw) solid var(--ink); }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  /* chip compatti dell'header: modello Whisper e stato LLM, come targhette del frontale */
+  .chip { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; height: 28px; padding: 0 4px 0 8px; font-size: 12px; color: var(--muted);
+          border: var(--bw) solid var(--line); border-radius: var(--radius); background: var(--panel); white-space: nowrap; }
+  .chip select { min-width: 0; border: 0; padding: 2px 4px; font: 12px var(--mono); background: transparent; }
+  .chip.llm { padding-right: 8px; }
+  .chip .chip-k { font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+  h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
   h2 { font-size: 15px; margin: 0; }
   #engine { font: 12px var(--mono); color: var(--muted); }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+  .panel { background: var(--panel); border: var(--bw) solid var(--edge); border-radius: var(--radius-lg); padding: 16px; margin-top: 16px; }
   .row { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
   label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
   label.inline { flex-direction: row; align-items: center; gap: 6px; }
-  select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+  select, textarea, input[type=text] { font: inherit; padding: 6px 8px; border: var(--bw) solid var(--edge); border-radius: var(--radius); background: var(--panel); color: var(--ink);
+          transition: border-color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease); }
   select { min-width: 140px; }
   textarea { width: 100%; resize: vertical; min-height: 44px; font-size: 14px; }
-  input[type=range] { min-width: 150px; }
-  button { font: inherit; padding: 7px 13px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
-  button:hover:not(:disabled) { border-color: var(--muted); }
+  input[type=range] { min-width: 150px; accent-color: var(--rec-fill); }
+  input[type=checkbox] { accent-color: var(--ink); }
+  /* Tasti: superficie piatta, bordo netto, una lieve corsa alla pressione. */
+  button { font: inherit; padding: 7px 13px; border-radius: var(--radius); border: var(--bw) solid var(--edge); background: var(--panel); color: var(--ink); cursor: pointer;
+           transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease),
+                       transform var(--t-fast) var(--ease), opacity var(--t-fast) var(--ease); }
+  button:hover:not(:disabled) { background: var(--soft); }
+  button:active:not(:disabled) { transform: translateY(1px); }
   button:disabled { opacity: .5; cursor: not-allowed; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
-  #toggle { min-width: 130px; }
-  #toggle.recording { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  button.primary { background: var(--ink); border-color: var(--ink); color: var(--bg); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--ink); opacity: .88; }
+
+  /* ---- Piastra di trasporto: ● REC · contatore · meter dBFS · Importa file ---- */
+  .rec-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  #toggle { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-width: 150px; height: 50px; padding: 0 20px;
+            font: 700 16px var(--sans); letter-spacing: .04em; background: var(--panel); color: var(--ink);
+            border: var(--bw) solid var(--edge); border-bottom-width: 4px; }
+  #toggle:hover:not(:disabled) { background: var(--soft); opacity: 1; }
+  #toggle:active:not(:disabled) { transform: translateY(2px); }
+  .tg-ico { color: var(--rec); font-size: 15px; line-height: 1; transition: color var(--t-fast) var(--ease); }
+  .tg-ico:empty { display: none; }
+  #toggle:disabled .tg-ico { color: var(--muted); }
+  /* In registrazione il tasto resta «abbassato» e diventa vermiglio. */
+  body[data-state=listening] #toggle { background: var(--rec-fill); border-color: var(--rec-fill); color: var(--on-rec); border-bottom-width: var(--bw); }
+  body[data-state=listening] #toggle:hover:not(:disabled) { background: var(--rec-fill); opacity: .92; }
+  body[data-state=listening] .tg-ico { color: var(--on-rec); }
+  #toggle.flushing:disabled { background: var(--proc); border-color: var(--proc); color: var(--on-proc); opacity: 1; cursor: progress; border-bottom-width: var(--bw); }
+  .counter { display: inline-flex; align-items: center; height: 50px; padding: 0 14px; border: var(--bw) solid var(--edge); border-radius: var(--radius);
+             background: var(--display-bg); color: var(--display-dim); font: 600 22px var(--mono); letter-spacing: .06em; font-variant-numeric: tabular-nums;
+             transition: color var(--t) var(--ease); }
+  body[data-state=listening] .counter { color: var(--display-on); }
+  #importFile { padding: 9px 14px; }
+  details.sub { margin-top: 12px; border-top: var(--bw) solid var(--line); padding-top: 10px; }
+  details.sub > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; font-size: 13px; font-weight: 600; }
+  details.sub > summary::-webkit-details-marker { display: none; }
+  details.sub > summary .meta { font: 400 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  details.sub .row { margin-top: 12px; }
   .small { font-size: 12px; padding: 5px 10px; }
-  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-left: auto; padding-bottom: 6px; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); flex: none; }
-  .dot.listening, .dot.ok { background: var(--ok); } .dot.transcribing, .dot.warn { background: var(--warn); } .dot.error { background: var(--err); }
-  .meter { position: relative; height: 8px; background: var(--line); border-radius: 4px; margin-top: 14px; overflow: hidden; }
-  #level { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
-  #thrmark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--accent); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); flex: none; transition: background-color var(--t) var(--ease); }
+  .dot.ok { background: var(--ok); } .dot.busy { background: var(--proc); } .dot.warn { background: var(--warn); } .dot.error { background: var(--err); }
+
+  /* ---- Banda di stato: un solo attributo data-state su <body> guida banda, pulsante e meter ---- */
+  .band { display: flex; align-items: center; gap: 10px; margin: -16px -16px 14px; padding: 9px 16px; min-height: 40px;
+          background: var(--soft); color: var(--muted); border-bottom: var(--bw) solid var(--edge);
+          border-radius: calc(var(--radius-lg) - var(--bw)) calc(var(--radius-lg) - var(--bw)) 0 0;
+          transition: background-color var(--t-slow) var(--ease), color var(--t-slow) var(--ease), border-color var(--t-slow) var(--ease); }
+  .band-ico { width: 10px; height: 10px; flex: none; border-radius: 50%; border: var(--bw) solid currentColor; transition: transform var(--t) var(--ease); }
+  .band-spin { display: none; gap: 3px; align-items: center; height: 12px; flex: none; }
+  .band-spin i { display: block; width: 3px; height: 100%; background: currentColor; animation: band-bar 0.9s ease-in-out infinite; }
+  .band-spin i:nth-child(2) { animation-delay: .15s; } .band-spin i:nth-child(3) { animation-delay: .3s; }
+  .band-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; flex-wrap: wrap; }
+  #bandLabel { font: 700 12px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+  #bandDetail { font-size: 13px; overflow-wrap: anywhere; }
+  body[data-state=ready] .band { background: var(--ok-soft); color: var(--ok); }
+  body[data-state=ready] .band-ico { background: currentColor; border-radius: 1px; }
+  body[data-state=listening] .band { background: var(--rec-fill); color: var(--on-rec); border-bottom-color: var(--rec-fill); }
+  body[data-state=listening] .band-ico { background: currentColor; border: 0; animation: band-pulse 1.2s ease-in-out infinite; }
+  body[data-state=listening] .band.segbusy .band-spin { display: inline-flex; }
+  body[data-state=processing] .band { background: var(--proc); color: var(--on-proc); border-bottom-color: var(--proc); }
+  body[data-state=processing] .band-ico { display: none; }
+  body[data-state=processing] .band-spin { display: inline-flex; }
+  body[data-state=error] .band { background: var(--err); color: var(--on-err); border-bottom-color: var(--err); }
+  body[data-state=error] .band-ico { background: currentColor; border-radius: 1px; transform: rotate(45deg); }
+  body[data-state=offline] .band { background: var(--ink); color: var(--bg); border-bottom-color: var(--ink); }
+  /* Bobine: pixel art a contorni netti, ombra a spostamento senza blur. Ogni bobina gira sul proprio centro.
+     Due rotazioni annidate: .reel a velocità base, .reel-boost si aggiunge con voce forte. Le due si attivano solo
+     con play-state (mai cambiando la durata), quindi la velocità cambia senza scatti di posizione. */
+  :root { --reel-shadow: rgba(21, 20, 18, .5); }
+  @media (prefers-color-scheme: dark) { :root { --reel-shadow: rgba(0, 0, 0, .75); } }
+  .band-reels { flex: none; width: 46px; height: 20px; margin-left: auto; overflow: visible;
+                filter: drop-shadow(2px 2px 0 var(--reel-shadow)); }
+  .band-reels .reel, .band-reels .reel-boost { transform-box: fill-box; transform-origin: center;
+                animation: reel-spin linear infinite paused; }
+  .band-reels .reel { animation-duration: 2.4s; }
+  .band-reels .reel-boost { animation-duration: 3s; }
+  body[data-state=listening] .band-reels .reel { animation-play-state: running; }
+  body[data-state=listening] .band-reels.boost .reel-boost { animation-play-state: running; }
+  @keyframes reel-spin { to { transform: rotate(360deg); } }
+  @keyframes band-pulse { 50% { opacity: .25; } }
+  @keyframes band-bar { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
+
+  /* ---- Meter di livello (VU moderno): scala logaritmica dBFS, −60 dB a sinistra, 0 dB a destra ---- */
+  .meter-wrap { flex: 1 1 220px; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .meter { position: relative; height: 18px; background: var(--well); border: var(--bw) solid var(--edge); border-radius: var(--radius); overflow: hidden;
+           transition: opacity var(--t-slow) var(--ease); }
+  /* zona calda −6 … 0 dB */
+  .meter::before { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 10%; pointer-events: none;
+                   background: color-mix(in srgb, var(--rec) 20%, transparent); border-left: 1px solid color-mix(in srgb, var(--rec) 55%, transparent); }
+  /* La zona sotto soglia (pausa) è tratteggiata. Tacche ogni 10 dB. */
+  #thrzone { position: absolute; left: 0; top: 0; bottom: 0; width: 0; pointer-events: none;
+             background: repeating-linear-gradient(-45deg, var(--hatch) 0 1.5px, transparent 1.5px 5px); transition: width var(--t) var(--ease); }
+  .meter .ticks { position: absolute; inset: 0; pointer-events: none;
+                  background: repeating-linear-gradient(90deg, transparent 0 calc(16.6667% - 1px), var(--line) calc(16.6667% - 1px) 16.6667%); }
+  /* Barra a segmenti come una fila di LED; la larghezza segue il livello con una risposta morbida. */
+  #level { position: relative; height: 100%; width: 0; background: var(--muted);
+           -webkit-mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px); mask: repeating-linear-gradient(90deg, #000 0 5px, transparent 5px 7px);
+           transition: width 80ms var(--ease), background-color var(--t-fast) var(--ease); }
+  body[data-state=listening] #level.voice { background: var(--rec); }
+  .meter.preview #level.voice { background: var(--ok); }
+  #thrmark { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--ink); transition: left var(--t) var(--ease); }
+  .meter-scale { position: relative; height: 13px; font: 10.5px/13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .meter-scale span { position: absolute; top: 0; transform: translateX(-50%); }
+  .meter-scale span:first-child { transform: none; } .meter-scale span:last-child { transform: translateX(-100%); }
+  .meter-read { font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 15ch; }
+  .meter-read b { color: var(--ink); font-weight: 600; }
+  body[data-state=processing] .meter::after { content: ""; position: absolute; inset: 0; animation: meter-sweep 0.8s linear infinite;
+    background: repeating-linear-gradient(-45deg, var(--proc) 0 6px, transparent 6px 12px); background-size: 17px 100%; }
+  body[data-state=offline] .meter:not(.preview), body[data-state=idle] .meter:not(.preview) { opacity: .45; }
+  @keyframes meter-sweep { to { background-position: 17px 0; } }
+
   .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
   .context { margin-top: 14px; }
   .views { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
   @media (min-width: 900px) { .views { grid-template-columns: 1fr 1fr; } }
   .views .panel { margin-top: 0; display: flex; flex-direction: column; min-width: 0; }
-  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
-  .head .meta { font: 12px var(--mono); color: var(--muted); }
+  /* Header delle due colonne alla stessa altezza: i testi partono alla stessa riga. */
+  .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 46px; margin-bottom: 10px;
+          padding-bottom: 10px; border-bottom: var(--bw) solid var(--line); }
+  .head .meta { font: 12px var(--mono); color: var(--muted); white-space: nowrap; }
+  .head-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  .head-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .scroll { flex: 1; min-height: 260px; max-height: 60vh; overflow-y: auto; }
-  #transcript:empty::before { content: "Il testo esatto, con i tempi, apparirà qui. Premi «Avvia», parla e fai una breve pausa."; color: var(--muted); }
-  .seg { padding: 7px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 52px 1fr; gap: 10px; }
+  #transcript:empty::before { content: "Il testo esatto, con i tempi, apparirà qui. Premi «● REC», parla e fai una breve pausa."; color: var(--muted); font: 14px/1.5 var(--sans); }
+  /* Colonna dei tempi: larghezza fissa in caratteri monospazio, regge anche «100:00» e oltre. */
+  .seg { padding: 9px 0; border-bottom: var(--bw) solid var(--line); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: baseline;
+         animation: seg-in var(--t-slow) var(--ease); }
   .seg:last-child { border-bottom: 0; }
-  .seg time { font: 12px var(--mono); color: var(--muted); padding-top: 3px; }
-  .seg .meta { font: 11px var(--mono); color: var(--muted); }
-  .toolbar { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
-  .pen-controls { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 6px; }
-  #styleDesc { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-  #llmStatus { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
-  #pen { line-height: 1.65; }
-  #pen.empty { color: var(--muted); }
-  #pen h1 { font-size: 19px; margin: 0 0 10px; } #pen h2 { font-size: 15px; margin: 16px 0 6px; } #pen h3 { font-size: 14px; margin: 12px 0 4px; }
-  #pen p { margin: 0 0 12px; } #pen ul { margin: 0 0 12px; padding-left: 22px; } #pen li { margin: 3px 0; }
+  .seg time { font: 12px var(--mono); color: var(--muted); min-width: 7ch; text-align: right; font-variant-numeric: tabular-nums; }
+  .seg .txt { font: 17px/1.6 var(--serif); }
+  .seg .meta { font: 11px/1.5 var(--mono); color: var(--muted); display: none; margin-top: 2px; }
+  .seg:hover .meta, .seg:focus-within .meta, #transcript.show-meta .seg .meta { display: block; }
+  @keyframes seg-in { from { opacity: 0; transform: translateY(3px); } }
+  .toolbar { display: flex; gap: 6px; justify-content: flex-end; align-items: center; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: var(--bw) solid var(--line); }
+  .toolbar .grow { margin-right: auto; }
+  .toolbar label.inline { font-size: 12px; }
+  .toolbar .meta { font: 12px var(--mono); color: var(--muted); }
+  /* selettore degli stili: una fila di tasti a corsa breve, il selezionato resta «abbassato» */
+  .styles-ctl { display: inline-flex; border: var(--bw) solid var(--edge); border-radius: var(--radius); overflow: hidden; }
+  .styles-ctl button { border: 0; border-radius: 0; font-size: 13px; padding: 5px 10px; }
+  .styles-ctl button + button { border-left: var(--bw) solid var(--edge); }
+  .styles-ctl button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+  #rewrite { padding: 5px 12px; font-size: 13px; }
+  /* menu ⋯ della versione AudioPen */
+  .menu-wrap { position: relative; }
+  #penMenuBtn { width: 30px; padding: 4px 0; font-size: 15px; line-height: 1; }
+  #penMenuBtn[aria-expanded="true"], #keysBtn[aria-expanded="true"] { background: var(--soft); }
+  #penMenu { position: absolute; right: 0; top: 36px; width: 320px; background: var(--panel); border: var(--bw) solid var(--edge); border-radius: var(--radius-lg);
+             padding: 12px 14px; z-index: 7; display: flex; flex-direction: column; gap: 12px; font-size: 13px; transform-origin: top right; }
+  #penMenu:not([hidden]), #keys:not([hidden]) { animation: pop-in var(--t) var(--ease); }
+  #penMenu[hidden] { display: none; }
+  #penMenu select { width: 100%; }
+  @keyframes pop-in { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+  #styleDesc { font-size: 12px; color: var(--muted); margin: 0; }
+  #llmStatus { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  #llmStatus .dot { margin-top: 4px; }
+  /* feedback della riscrittura */
+  #penBusy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; margin-bottom: 10px; font-size: 13px;
+             background: var(--soft); border-left: 4px solid var(--proc); border-radius: var(--radius); animation: pop-in var(--t) var(--ease); }
+  #penBusy[hidden] { display: none; }
+  #penBusyLabel { font-weight: 600; }
+  #penElapsed { font: 700 13px var(--mono); font-variant-numeric: tabular-nums; }
+  #penBusy .note { flex-basis: 100%; font-size: 12px; color: var(--muted); }
+  #penCancel { margin-left: auto; }
+  #pen { font: 17px/1.6 var(--serif); transition: opacity var(--t) var(--ease); }
+  #pen.empty { color: var(--muted); font: 14px/1.5 var(--sans); }
+  #pen h1 { font-size: 22px; line-height: 1.3; margin: 0 0 12px; letter-spacing: -0.005em; } #pen h2 { font-size: 18px; line-height: 1.35; margin: 20px 0 6px; } #pen h3 { font-size: 17px; margin: 14px 0 4px; }
+  #pen p { margin: 0 0 14px; } #pen ul { margin: 0 0 14px; padding-left: 22px; } #pen li { margin: 4px 0; }
   #pen li.task { list-style: none; margin-left: -20px; } #pen li.task::before { content: "☐ "; color: var(--muted); }
   #pen.busy { opacity: .45; }
   #penWarn { font-size: 12px; color: var(--warn); margin-top: 6px; }
-  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--err); color: #fff; padding: 10px 16px; border-radius: 8px; max-width: 90vw; display: none; box-shadow: 0 6px 20px rgba(0,0,0,.2); z-index: 9; overflow-wrap: anywhere; }
-  #toast.ok { background: var(--ok); }
+  /* ---- Toast: pila di massimo 3, ognuno col suo timer ---- */
+  #toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); width: min(560px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px; z-index: 9; pointer-events: none; }
+  .toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; background: var(--panel); color: var(--ink); border: var(--bw) solid var(--edge);
+           border-left-width: 6px; border-radius: var(--radius-lg); padding: 9px 10px 9px 12px; font-size: 14px; animation: toast-in var(--t-slow) var(--ease); }
+  .toast.error { border-color: var(--err); } .toast.ok { border-color: var(--ok); } .toast.warn { border-color: var(--warn); }
+  .toast .msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .toast .count { font: 700 11px var(--mono); color: var(--muted); }
+  .toast .act { font-weight: 600; background: var(--ink); border-color: var(--ink); color: var(--bg); padding: 4px 12px; }
+  .toast .x { border: 0; background: none; color: var(--muted); padding: 2px 6px; font-size: 16px; line-height: 1; }
+  @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
   #fileResult { margin-top: 8px; font-size: 13px; color: var(--muted); }
-  input[type=text] { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); min-width: 0; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #fileResult:empty { display: none; }
+  input[type=text] { font-size: 14px; min-width: 0; }
+  :focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
   .header-right { display: flex; align-items: center; gap: 10px; }
-  #keysBtn { width: 28px; height: 28px; padding: 0; border-radius: 50%; font-weight: 600; font-size: 13px; }
+  #keysBtn { width: 28px; height: 28px; padding: 0; font-weight: 600; font-size: 13px; }
   .keys-wrap { position: relative; }
-  #keys { position: absolute; right: 0; top: 36px; width: 330px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.15); z-index: 8; font-size: 13px; }
+  #keys { position: absolute; right: 0; top: 36px; width: 330px; background: var(--panel); border: var(--bw) solid var(--edge); border-radius: var(--radius-lg); padding: 12px 14px; z-index: 8; font-size: 13px; transform-origin: top right; }
   #keys[hidden] { display: none; }
   #keys h3 { font-size: 13px; margin: 0 0 8px; }
   #keys dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
   #keys dt { white-space: nowrap; } #keys dd { margin: 0; color: var(--muted); }
   #keys p { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
-  kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--soft); color: var(--ink); }
+  kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--edge); border-bottom-width: 2px; border-radius: var(--radius); background: var(--soft); color: var(--ink); }
+  /* ---- Pannelli ripiegabili: freccia che ruota e contenuto che si apre con un breve scorrimento ---- */
   details.panel > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; }
   details.panel > summary::-webkit-details-marker { display: none; }
-  details.panel > summary::before { content: "▸"; color: var(--muted); font-size: 12px; }
-  details.panel[open] > summary::before { content: "▾"; }
   details.panel > summary .meta { font-size: 12px; color: var(--muted); }
+  details.sub > summary::before, details.panel > summary::before { content: "▸"; display: inline-block; color: var(--muted); font-size: 12px; transition: transform var(--t) var(--ease); }
+  details.sub[open] > summary::before, details.panel[open] > summary::before { transform: rotate(90deg); }
+  details.sub > summary:hover::before, details.panel > summary:hover::before { color: var(--ink); }
+  details.sub[open] > :not(summary), details.panel[open] > :not(summary) { animation: unfold var(--t-slow) var(--ease); }
+  @keyframes unfold { from { opacity: 0; transform: translateY(-4px); } }
+  #obsDest { font: 12px var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+  #obsDest.unset { color: var(--muted); }
   .obs-grid { display: grid; grid-template-columns: 1fr; gap: 10px 14px; margin-top: 12px; }
   @media (min-width: 760px) { .obs-grid { grid-template-columns: 2fr 1fr; } }
   .obs-grid label input { width: 100%; }
   .obs-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
   #obsResult { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  /* ---- Terminale / Log ---- */
+  .log-badge { font: 600 11px var(--mono); padding: 1px 7px; border-radius: var(--radius); background: var(--warn); color: var(--on-warn); }
+  .log-badge.err { background: var(--err); color: var(--on-err); }
+  .log-badge[hidden] { display: none; }
+  .log-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .log-filter { display: inline-flex; border: var(--bw) solid var(--edge); border-radius: var(--radius); overflow: hidden; }
+  .log-filter button { border: 0; border-radius: 0; font: 12px var(--mono); padding: 5px 10px; }
+  .log-filter button + button { border-left: var(--bw) solid var(--edge); }
+  .log-filter button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  .log-conn { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-right: auto; }
+  .log-wrap { position: relative; margin-top: 10px; }
+  .log { --t-bg: #141311; --t-ink: #e7e5de; --t-dim: #928e84; --t-warn: #f2c94c; --t-err: #ff8a8a;
+         background: var(--t-bg); color: var(--t-ink); font: 12.5px/1.55 var(--mono); border: var(--bw) solid var(--edge); border-radius: var(--radius);
+         height: 320px; min-height: 120px; resize: vertical; overflow: auto; padding: 8px 0; }
+  .log:empty::before { content: "Nessuna riga da mostrare."; color: var(--t-dim); padding: 0 12px; }
+  .log .ln { display: grid; grid-template-columns: 7.5em 3.6em minmax(0, 1fr); gap: 10px; padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .log .ln:hover { background: rgba(255,255,255,.05); }
+  .log .ln[hidden] { display: none; }
+  .log .ts, .log .src { color: var(--t-dim); }
+  .log .lv { font-weight: 600; }
+  .log .l-DEBUG .lv, .log .l-DEBUG .msg { color: var(--t-dim); }
+  .log .l-WARN .lv, .log .l-WARN .msg { color: var(--t-warn); }
+  .log .l-ERROR .lv, .log .l-ERROR .msg { color: var(--t-err); }
+  .log .l-ERROR { background: rgba(255,90,90,.08); }
+  .log .exc { display: block; margin-top: 2px; color: var(--t-err); opacity: .85; }
+  .log .mark { padding: 2px 12px; color: var(--t-dim); font-style: italic; }
+  .log-jump { position: absolute; right: 18px; bottom: 12px; font: 12px var(--mono); background: var(--ink); border-color: var(--ink); color: var(--bg); animation: pop-in var(--t) var(--ease); }
+  .log-jump[hidden] { display: none; }
+
+  /* Movimento ridotto: niente animazioni né transizioni, spie e indicatori fermi. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    .band-ico, .band-spin i, .meter::after, .band-reels .reel, .band-reels .reel-boost { animation: none !important; }
+  }
 </style>
 </head>
-<body>
+<body data-state="idle">
 <main>
   <header>
     <h1>Trascrizione live</h1>
     <div class="header-right">
+      <label class="chip" title="Modello Whisper usato per trascrivere"><span class="chip-k">Whisper</span> <select id="model" disabled aria-label="Modello Whisper"></select></label>
       <span id="engine">connessione al server…</span>
+      <span class="chip llm" id="llmChip" title="Stato dell'LLM locale"><span class="dot" id="llmChipDot"></span><span class="chip-k">LLM</span> <span id="llmChipText">verifica…</span></span>
       <div class="keys-wrap">
         <button id="keysBtn" type="button" title="Scorciatoie da tastiera (?)" aria-label="Scorciatoie da tastiera" aria-expanded="false" aria-controls="keys">?</button>
         <div id="keys" role="dialog" aria-label="Scorciatoie da tastiera" hidden>
@@ -109,6 +328,7 @@
             <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>copia la versione AudioPen</dd>
             <dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>copia la trascrizione fedele</dd>
             <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>salva nel vault Obsidian (o scarica il .md se il vault non è impostato)</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>annulla «Svuota» (entro 10 s)</dd>
             <dt><kbd>Esc</kbd></dt><dd>esci dal campo di testo / chiudi questo pannello</dd>
             <dt><kbd>?</kbd></dt><dd>mostra / nascondi questo elenco</dd>
           </dl>
@@ -118,37 +338,69 @@
     </div>
   </header>
 
-  <section class="panel">
-    <div class="row">
-      <button id="toggle" class="primary" disabled>Avvia</button>
-      <label>Microfono <select id="mic"><option value="">Predefinito di sistema</option></select></label>
-      <label>Lingua
-        <select id="lang">
-          <option value="auto">Rilevamento automatico</option>
-          <option value="it">Italiano</option><option value="en">English</option>
-          <option value="es">Español</option><option value="fr">Français</option>
-          <option value="de">Deutsch</option><option value="pt">Português</option>
-        </select>
-      </label>
-      <label>Modello Whisper <select id="model" disabled></select></label>
-      <label>Soglia voce <span id="thrval">0.015</span>
-        <input id="thr" type="range" min="0.002" max="0.08" step="0.001" value="0.015">
-      </label>
-      <div class="status"><span class="dot" id="dot"></span><span id="state">fermo</span></div>
+  <section class="panel" id="controls">
+    <div class="band" id="band">
+      <span class="band-ico" aria-hidden="true"></span>
+      <span class="band-spin" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="band-text" role="status" aria-live="polite"><span id="bandLabel">Connessione</span><span id="bandDetail">connessione al server…</span></span>
+      <svg class="band-reels" id="bandReels" viewBox="0 0 32 14" aria-hidden="true" focusable="false"
+           fill="currentColor" fill-rule="evenodd" shape-rendering="crispEdges">
+        <defs>
+          <!-- bobina pixel art centrata in (0,0): anello a gradini + 4 raggi + mozzo cavo, simmetrica → fill-box centrato -->
+          <g id="reelArt">
+            <path d="M-2 -6H2V-5H4V-4H5V-2H6V2H5V4H4V5H2V6H-2V5H-4V4H-5V2H-6V-2H-5V-4H-4V-5H-2Z
+                     M-2 -5V-4H-3V-3H-4V-2H-5V2H-4V3H-3V4H-2V5H2V4H3V3H4V2H5V-2H4V-3H3V-4H2V-5Z"/>
+            <path d="M-1 -5H1V-2H2V-1H5V1H2V2H1V5H-1V2H-2V1H-5V-1H-2V-2H-1Z M-1 -1V1H1V-1Z"/>
+          </g>
+        </defs>
+        <rect class="reel-tape" x="7" y="1" width="18" height="1"/>
+        <g class="reel"><g class="reel-boost"><use href="#reelArt" x="7" y="7"/></g></g>
+        <g class="reel"><g class="reel-boost"><use href="#reelArt" x="25" y="7"/></g></g>
+      </svg>
     </div>
-    <div class="meter"><div id="level"></div><div id="thrmark"></div></div>
-    <div class="hint">La barra mostra il volume del microfono; la linea arancione è la soglia: oltre è voce, sotto è pausa.</div>
-    <label class="context">Contesto / Termini tecnici (opzionale)
-      <textarea id="prompt" rows="2" maxlength="800" placeholder="Nomi propri, sigle e termini da scrivere correttamente. Es.: Progetto Alpha, Supabase, Chiara Rossi, riunione di sprint."></textarea>
-    </label>
-    <div class="hint">Viene passato a Whisper come <code>initial_prompt</code>: aiuta a scrivere bene nomi e termini specifici. Lascialo vuoto se non serve.</div>
+    <div class="rec-row">
+      <button id="toggle" class="primary" disabled title="Avvia / ferma la registrazione (Spazio)"><span class="tg-ico" aria-hidden="true">●</span><span class="tg-lbl">REC</span></button>
+      <span class="counter" id="bandTime" aria-hidden="true" title="Durata della registrazione">00:00</span>
+      <div class="meter-wrap">
+        <div class="meter" id="meter" title="Livello del microfono in dBFS (−60 … 0 dB, tacche ogni 10 dB, zona calda oltre −6 dB). La zona tratteggiata è sotto soglia (pausa); la tacca scura è la soglia voce."><span class="ticks"></span><div id="level"></div><div id="thrzone"></div><div id="thrmark"></div></div>
+        <div class="meter-scale" aria-hidden="true"><span style="left:0">−60</span><span style="left:33.333%">−40</span><span style="left:66.667%">−20</span><span style="left:90%">−6</span><span style="left:100%">0 dB</span></div>
+      </div>
+      <span class="meter-read" id="meterRead" aria-hidden="true"></span>
+      <input id="file" type="file" accept="audio/*,video/*" hidden>
+      <button id="importFile" type="button" disabled title="Trascrivi un file audio o video: il testo si aggiunge alla trascrizione fedele, come una registrazione">Importa file…</button>
+    </div>
+    <div id="fileResult" aria-live="polite"></div>
+    <details class="sub" id="listenOpts">
+      <summary>Impostazioni di ascolto <span class="meta" id="listenSummary"></span></summary>
+      <div class="row">
+        <label>Microfono <select id="mic"><option value="">Predefinito di sistema</option></select></label>
+        <label>Lingua
+          <select id="lang">
+            <option value="auto">Rilevamento automatico</option>
+            <option value="it">Italiano</option><option value="en">English</option>
+            <option value="es">Español</option><option value="fr">Français</option>
+            <option value="de">Deutsch</option><option value="pt">Português</option>
+          </select>
+        </label>
+        <label>Soglia voce <span id="thrval">−36.5 dB</span>
+          <input id="thr" type="range" min="-54" max="-22" step="0.5" value="-36.5" aria-describedby="thrHint">
+        </label>
+        <label class="inline" title="Mostra il livello del microfono anche da fermo, solo finché questo pannello è aperto"><input type="checkbox" id="preview"> anteprima livello</label>
+      </div>
+      <div class="hint" id="thrHint">Il meter accanto a «● REC» mostra il livello del microfono in dBFS, da −60 a 0 dB. La zona tratteggiata è sotto soglia (pausa); oltre la tacca scura è voce. Con «anteprima livello» il microfono resta aperto solo finché questo pannello è aperto e non stai registrando, così puoi regolare la soglia parlando. <span id="previewNote"></span></div>
+      <label class="context">Contesto / Termini tecnici (opzionale)
+        <textarea id="prompt" rows="2" maxlength="800" placeholder="Nomi propri, sigle e termini da scrivere correttamente. Es.: Progetto Alpha, Supabase, Chiara Rossi, riunione di sprint."></textarea>
+      </label>
+      <div class="hint">Viene passato a Whisper come <code>initial_prompt</code>: aiuta a scrivere bene nomi e termini specifici. Vale anche per i file importati. Lascialo vuoto se non serve.</div>
+    </details>
   </section>
 
   <div class="views">
     <section class="panel">
-      <div class="head"><h2>Trascrizione fedele</h2><span class="meta" id="rawMeta"></span></div>
+      <div class="head"><div class="head-left"><h2>Trascrizione fedele</h2><span class="meta" id="rawMeta"></span></div></div>
       <div class="scroll" id="transcript" aria-live="polite"></div>
       <div class="toolbar">
+        <label class="inline grow" title="Lingua, durata e tempo di elaborazione di ogni segmento (visibili comunque al passaggio del mouse)"><input type="checkbox" id="showMeta"> dettagli segmenti</label>
         <button class="small" id="rawCopy">Copia</button>
         <button class="small" id="rawTxt">Scarica .txt</button>
         <button class="small" id="rawMd">Scarica .md</button>
@@ -156,28 +408,43 @@
       </div>
     </section>
 
-    <section class="panel">
-      <div class="head"><h2>Versione AudioPen</h2><span class="meta" id="penMeta"></span></div>
-      <div class="pen-controls">
-        <label>Stile <select id="style"></select></label>
-        <label>Modello LLM <select id="llmModel" disabled><option value="">—</option></select></label>
-        <button id="rewrite" class="primary">Riscrivi</button>
-        <label class="inline"><input type="checkbox" id="auto" checked> automatica a fine registrazione</label>
+    <section class="panel" aria-labelledby="penTitle">
+      <div class="head">
+        <h2 class="sr-only" id="penTitle">Versione AudioPen</h2>
+        <div class="styles-ctl" id="styleCtl" role="group" aria-label="Stile della versione AudioPen"></div>
+        <div class="head-right">
+          <button id="rewrite" class="primary" title="Riscrivi nello stile selezionato (Ctrl+Invio)">Riscrivi</button>
+          <div class="menu-wrap">
+            <button id="penMenuBtn" type="button" title="Modello LLM, riscrittura automatica, descrizione dello stile" aria-label="Opzioni della riscrittura" aria-expanded="false" aria-controls="penMenu">⋯</button>
+            <div id="penMenu" role="dialog" aria-label="Opzioni della riscrittura" hidden>
+              <div id="styleDesc"></div>
+              <label>Modello LLM <select id="llmModel" disabled><option value="">—</option></select></label>
+              <div id="llmStatus"><span class="dot" id="llmDot"></span><span id="llmText">verifica LLM locale…</span></div>
+              <label class="inline"><input type="checkbox" id="auto" checked> riscrivi automaticamente a fine registrazione</label>
+            </div>
+          </div>
+        </div>
       </div>
-      <div id="styleDesc"></div>
-      <div id="llmStatus"><span class="dot" id="llmDot"></span><span id="llmText">verifica LLM locale…</span></div>
-      <div class="scroll empty" id="pen">La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo.</div>
+      <div id="penBusy" hidden>
+        <span id="penBusyLabel">Riscrittura in corso…</span>
+        <span id="penElapsed" role="timer" aria-label="Secondi trascorsi">0 s</span>
+        <button type="button" class="small" id="penCancel">Annulla</button>
+        <span class="note">«Annulla» smette solo di attendere la risposta nel browser: se Ollama ha già iniziato, l'elaborazione può proseguire sul server finché non termina.</span>
+      </div>
+      <div class="scroll empty" id="pen" aria-live="polite" aria-busy="false">La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo.</div>
       <div id="penWarn"></div>
       <div class="toolbar">
+        <span class="meta grow" id="penMeta"></span>
         <button class="small" id="penCopy">Copia</button>
         <button class="small" id="penTxt">Scarica .txt</button>
         <button class="small" id="penMd">Scarica .md</button>
+        <button class="small primary" id="penSave" title="Salva la nota in Obsidian (Ctrl+S)">Salva nel Vault</button>
       </div>
     </section>
   </div>
 
-  <details class="panel" id="obsPanel" open>
-    <summary><h2>Obsidian</h2><span class="meta">salva la nota con proprietà YAML e trascrizione originale ripiegata · <kbd>Ctrl</kbd> <kbd>S</kbd></span></summary>
+  <details class="panel" id="obsPanel">
+    <summary><h2>Obsidian</h2><span id="obsDest"></span><span class="meta">· impostazioni della nota · <kbd>Ctrl</kbd> <kbd>S</kbd></span></summary>
     <div class="obs-grid">
       <label>Percorso Vault Obsidian
         <input id="obsVault" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Users\nome\Documents\MioVault">
@@ -201,22 +468,43 @@
     <div class="hint">La nota contiene la versione AudioPen dello stile selezionato (se generata, altrimenti la trascrizione fedele) e, in un callout ripiegato, la trascrizione originale con i tempi. Se esiste già un file con lo stesso nome ne crea uno nuovo con suffisso -2, -3…</div>
   </details>
 
-  <section class="panel">
-    <div class="row" style="align-items:center">
-      <h2 style="margin-right:8px">Trascrivi un file audio</h2>
-      <input id="file" type="file" accept="audio/*,video/*">
-      <button id="sendFile" disabled>Trascrivi file</button>
+  <details class="panel" id="logPanel">
+    <summary><h2>Terminale / Log</h2><span class="log-badge" id="logBadge" hidden></span><span class="meta">log del server in tempo reale: modello, trascrizioni, riscritture, Obsidian, errori</span></summary>
+    <div class="log-toolbar">
+      <div class="log-filter" role="group" aria-label="Livello minimo mostrato">
+        <button type="button" data-level="ALL" aria-pressed="true">ALL</button>
+        <button type="button" data-level="INFO" aria-pressed="false">INFO</button>
+        <button type="button" data-level="WARN" aria-pressed="false">WARN</button>
+        <button type="button" data-level="ERROR" aria-pressed="false">ERROR</button>
+      </div>
+      <span class="log-conn"><span class="dot" id="logDot"></span><span id="logConn">non connesso</span></span>
+      <button type="button" class="small" id="logCopy">Copia</button>
+      <button type="button" class="small" id="logClear" title="Pulisce solo questa vista: il server conserva le ultime 300 righe">Pulisci vista</button>
     </div>
-    <div id="fileResult">Il testo del file viene aggiunto alla trascrizione fedele, così puoi riscriverlo come una registrazione.</div>
-  </section>
+    <div class="log-wrap">
+      <div class="log" id="log" role="log" aria-label="Log del server" tabindex="0"></div>
+      <button type="button" class="log-jump" id="logJump" hidden>↓ Nuove righe</button>
+    </div>
+  </details>
 </main>
-<div id="toast" role="alert"></div>
+<div id="toasts"></div>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
 const TARGET_RATE = 16000;
-const METER_MAX = 0.1;  // RMS che corrisponde alla barra piena
+// Meter in dBFS: −60 dB (barra vuota) … 0 dB (piena). La soglia si regola in dB ma il server riceve sempre l'RMS lineare.
+const DB_MIN = -60, DB_MAX = 0;
+const rmsToDb = (rms) => rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+const dbToRms = (db) => Math.pow(10, db / 20);
+const dbPct = (db) => Math.max(0, Math.min(100, (db - DB_MIN) / (DB_MAX - DB_MIN) * 100));
+const fmtDb = (db) => (db === -Infinity || db < DB_MIN ? "−∞" : (db < 0 ? "−" : "") + Math.abs(db).toFixed(1)) + " dB";
+// Soglia RMS attesa dal server, ricavata dal cursore in dB (arrotondata: evita 0.0150000001 nella config).
+const thrRms = () => +dbToRms(parseFloat($("thr").value)).toFixed(5);
+function setThrFromRms(rms) {
+  const el = $("thr"), db = rmsToDb(rms);
+  el.value = String(Math.max(+el.min, Math.min(+el.max, Math.round(db * 2) / 2)));
+}
 const store = {
   get(k, d) { try { const v = localStorage.getItem("fw." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("fw." + k, JSON.stringify(v)); } catch {} },
@@ -248,20 +536,122 @@ class Capture extends AudioWorkletProcessor {
 registerProcessor("capture", Capture);`;
 
 let ws = null, ctx = null, stream = null, node = null, recording = false, sessionOffset = 0, sessionNew = 0;
-let toastTimer = null, rewriteCtl = null;
+let rewriteCtl = null;
 // Trascrizione grezza salvata: [{offset, text, meta}] — la base di ogni riscrittura.
 const lines = store.get("lines", []);
 // Versioni AudioPen per stile, valide solo per la trascrizione da cui sono state generate.
 let pens = store.get("pens", {});
 
 // ---------------- utilità ----------------
-function toast(msg, kind = "error") {
-  (kind === "ok" ? console.log : console.error)(msg);
-  const t = $("toast"); t.textContent = msg; t.className = kind === "ok" ? "ok" : ""; t.style.display = "block";
-  t.setAttribute("role", kind === "ok" ? "status" : "alert");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.style.display = "none"), kind === "ok" ? 4000 : 8000);
+// Toast impilati (massimo 3): ognuno ha il suo timer, i duplicati visibili si sommano (×2, ×3…)
+// invece di accodarsi. kind: error · warn · ok · info. opts: { duration, action: { label, run }, onClose }.
+const TOAST_MAX = 3;
+const TOAST_MS = { error: 8000, warn: 6000, ok: 4000, info: 4000 };
+function toast(msg, kind = "error", opts = {}) {
+  (kind === "error" ? console.error : kind === "warn" ? console.warn : console.log)(msg);
+  const box = $("toasts");
+  for (const t of box.children) {
+    if (t._msg === msg && t._kind === kind && !opts.action) {
+      t._count++; t.querySelector(".count").textContent = "×" + t._count; armToast(t); return t;
+    }
+  }
+  const t = document.createElement("div");
+  t.className = "toast " + kind; t._msg = msg; t._kind = kind; t._count = 1;
+  t._ms = opts.duration ?? TOAST_MS[kind] ?? 6000; t._onClose = opts.onClose;
+  t.setAttribute("role", kind === "error" ? "alert" : "status");
+  const m = document.createElement("span"); m.className = "msg"; m.textContent = msg;
+  const c = document.createElement("span"); c.className = "count";
+  t.append(m, c);
+  if (opts.action) {
+    const a = document.createElement("button"); a.type = "button"; a.className = "act small"; a.textContent = opts.action.label;
+    a.onclick = () => { dismissToast(t); opts.action.run(); };
+    t.append(a);
+  }
+  const x = document.createElement("button"); x.type = "button"; x.className = "x"; x.textContent = "×"; x.setAttribute("aria-label", "Chiudi avviso");
+  x.onclick = () => dismissToast(t);
+  t.append(x);
+  // Il timer si ferma finché il puntatore è sopra: si ha il tempo di leggere o premere «Annulla».
+  t.onmouseenter = () => clearTimeout(t._timer);
+  t.onmouseleave = () => armToast(t);
+  box.append(t); armToast(t);
+  while (box.children.length > TOAST_MAX) dismissToast(box.firstElementChild);
+  return t;
 }
-function setState(state, label) { $("dot").className = "dot " + state; $("state").textContent = label; }
+function armToast(t) { clearTimeout(t._timer); t._timer = setTimeout(() => dismissToast(t), t._ms); }
+function dismissToast(t) {
+  if (!t || !t.isConnected) return;
+  clearTimeout(t._timer); t.remove();
+  if (t._onClose) t._onClose();
+}
+
+// ---------------- stato unico dell'interfaccia ----------------
+// data-state su <body>: idle · ready · listening · processing · error · offline.
+// Lo stato è derivato da pochi fatti (server, registrazione, lavori in corso, ultimo errore) con questa priorità:
+// listening > offline > processing > error > idle > ready.
+const ui = {
+  server: "idle",          // idle (prima risposta attesa) · online · offline
+  starting: false,         // microfono / WebSocket in apertura
+  recStart: 0,             // performance.now() all'avvio della registrazione
+  seg: false,              // il server sta trascrivendo un segmento mentre si registra
+  flushing: false,         // dopo «Ferma»: ultimo segmento in trascrizione
+  busy: new Map(),         // lavori in corso → etichetta (riscrittura, file, modello…)
+  error: null, errorTimer: null, recTimer: null,
+};
+const ERROR_HOLD_MS = 15000;
+function currentState() {
+  if (recording) return "listening";
+  if (ui.server === "offline") return "offline";
+  if (ui.flushing || ui.busy.size) return "processing";
+  if (ui.error) return "error";
+  if (ui.server === "idle") return "idle";
+  return "ready";
+}
+function setText(el, text) { if (el.textContent !== text) el.textContent = text; }  // niente annunci ripetuti nella regione live
+function renderState() {
+  const s = currentState();
+  document.body.dataset.state = s;
+  const busyLabels = [...ui.busy.values()];
+  const [label, detail] = {
+    idle:       ["Connessione", "in attesa del server…"],
+    ready:      ["Pronto", "premi Spazio o «● REC» per registrare"],
+    listening:  ["REC", ui.seg ? "in ascolto · trascrizione del segmento…" : "in ascolto"],
+    processing: ["Elaborazione", ui.flushing ? ["trascrizione dell'ultimo segmento…", ...busyLabels].join(" · ") : busyLabels.join(" · ")],
+    error:      ["Errore", ui.error || ""],
+    offline:    ["Server spento", "server non raggiungibile: avvia «python app.py». Nuovo tentativo ogni 3 s…"],
+  }[s];
+  setText($("bandLabel"), label); setText($("bandDetail"), detail);
+  $("band").classList.toggle("segbusy", s === "listening" && ui.seg);
+  const tg = $("toggle");
+  tg.disabled = ui.server !== "online" || ui.starting || ui.flushing || ui.busy.has("model") || ui.busy.has("srvModel");
+  if (recording) tg.disabled = false;
+  // Tasto di trasporto: ● REC da fermo, ■ Ferma in registrazione.
+  const [tgIco, tgLbl] = recording ? ["■", "Ferma"] : ui.flushing ? ["", "Elaborazione…"] : ui.starting ? ["●", "Avvio…"] : ["●", "REC"];
+  setText(tg.querySelector(".tg-ico"), tgIco); setText(tg.querySelector(".tg-lbl"), tgLbl);
+  tg.classList.toggle("flushing", ui.flushing);
+  tg.setAttribute("aria-pressed", String(recording));
+  // Importa file: stessa sorgente della registrazione, quindi in alternativa a essa.
+  const imp = $("importFile");
+  imp.disabled = ui.server !== "online" || recording || ui.starting || ui.flushing || ui.busy.has("file") || ui.busy.has("model") || ui.busy.has("srvModel");
+  setText(imp, ui.busy.has("file") ? "Trascrizione file…" : "Importa file…");
+  renderRecTime();
+}
+function renderRecTime() {
+  setText($("bandTime"), recording ? fmt((performance.now() - ui.recStart) / 1000) : "00:00");
+}
+function setBusy(key, label) { ui.busy.set(key, label); clearError(false); renderState(); }
+function clearBusy(key) { if (ui.busy.delete(key)) renderState(); }
+function setError(msg) {
+  ui.error = msg; clearTimeout(ui.errorTimer);
+  ui.errorTimer = setTimeout(() => { ui.error = null; renderState(); }, ERROR_HOLD_MS);
+  renderState();
+}
+function clearError(render = true) {
+  if (!ui.error) return;
+  ui.error = null; clearTimeout(ui.errorTimer);
+  if (render) renderState();
+}
+// Errore reale di un'operazione: toast + banda rossa. Per i semplici avvisi d'uso basta toast(msg, "info").
+function fail(msg) { toast(msg, "error"); setError(msg); }
 function fmt(sec) {
   const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
   return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
@@ -274,7 +664,7 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 async function copy(text, btn, confirmMsg) {
-  if (!text) { toast("Niente da copiare."); return; }
+  if (!text) { toast("Niente da copiare.", "info"); return; }
   try {
     await navigator.clipboard.writeText(text);
     if (!btn.dataset.label) btn.dataset.label = btn.textContent;
@@ -298,7 +688,7 @@ function renderLine(l) {
   const row = document.createElement("div"); row.className = "seg";
   const tm = document.createElement("time"); tm.textContent = fmt(l.offset);
   const body = document.createElement("div");
-  const p = document.createElement("div"); p.textContent = l.text;
+  const p = document.createElement("div"); p.className = "txt"; p.textContent = l.text;
   const m = document.createElement("div"); m.className = "meta"; m.textContent = l.meta || "";
   body.append(p, m); row.append(tm, body); $("transcript").append(row);
 }
@@ -309,6 +699,7 @@ function updateRawMeta() {
 function rawWithTimestamps() { return lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n"); }
 // extra: { lang, end } — lingua rilevata e fine del segmento in secondi, usati nei metadati della nota Obsidian.
 function addLine(text, offset, meta, extra = {}) {
+  dropClearUndo();  // nuovo testo: «Annulla svuota» non avrebbe più un senso univoco
   const l = { offset, text, meta, ...extra }; lines.push(l); store.set("lines", lines);
   renderLine(l); updateRawMeta(); refreshPen();
   $("transcript").scrollTop = $("transcript").scrollHeight;
@@ -339,8 +730,14 @@ function renderMarkdown(md, el) {
   }
   flushPara();
 }
+// Stile selezionato: un solo valore, mostrato dal controllo segmentato nell'header della colonna.
+let styles = [];
+let curStyle = store.get("style", "pulizia");
+const STYLE_SHORT = { fedele: "Fedele", pulizia: "Pulizia", nota: "Nota", punti: "Punti" };
+const styleInfo = (id = curStyle) => styles.find(s => s.id === id) || {};
+const styleName = (id = curStyle) => STYLE_SHORT[id] || styleInfo(id).label || id;
 function currentPen() {
-  const p = pens[$("style").value];
+  const p = pens[curStyle];
   return p && p.source === sourceKey() ? p : null;
 }
 function refreshPen() {
@@ -351,27 +748,37 @@ function refreshPen() {
     $("penMeta").textContent = `${p.model} · ${p.seconds}s`;
   } else {
     el.classList.add("empty"); $("penMeta").textContent = "";
-    const stale = pens[$("style").value];
+    const stale = pens[curStyle];
     el.textContent = !lines.length
       ? "La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo."
       : stale ? "La trascrizione è cambiata: premi «Riscrivi» per aggiornare questa versione."
               : "Premi «Riscrivi» per generare questa versione dalla trascrizione fedele.";
   }
-  $("styleDesc").textContent = (styles.find(s => s.id === $("style").value) || {}).description || "";
+  const info = styleInfo();
+  $("styleDesc").textContent = info.label ? `${info.label}: ${info.description || ""}` : "";
 }
-let styles = [];
+function renderStyleCtl() {
+  const box = $("styleCtl"); box.innerHTML = "";
+  for (const s of styles) {
+    const b = document.createElement("button"); b.type = "button"; b.dataset.style = s.id;
+    b.textContent = styleName(s.id);
+    const k = STYLE_KEYS.indexOf(s.id);
+    b.title = s.label + (k >= 0 ? ` (Alt+${k + 1})` : "") + (s.description ? "\n" + s.description : "");
+    b.setAttribute("aria-pressed", String(s.id === curStyle));
+    b.onclick = () => selectStyle(s.id);
+    box.append(b);
+  }
+}
 // Lo stile Fedele è deterministico lato server: funziona anche senza LLM.
-const styleUsesLlm = () => (styles.find(s => s.id === $("style").value) || {}).uses_llm !== false;
+const styleUsesLlm = () => styleInfo().uses_llm !== false;
 const canRewrite = () => llmOk || !styleUsesLlm();
 async function loadStyles() {
   try {
     styles = await api("/api/styles");
-    $("style").innerHTML = "";
-    for (const s of styles) { const o = document.createElement("option"); o.value = s.id; o.textContent = s.label; $("style").append(o); }
-    const saved = store.get("style", "pulizia");
-    $("style").value = styles.some(s => s.id === saved) ? saved : styles[0].id;
-    refreshPen();
-  } catch (e) { toast("Impossibile caricare gli stili: " + e.message); }
+    if (!styles.some(s => s.id === curStyle)) curStyle = styles[0].id;
+    renderStyleCtl(); refreshPen();
+    $("llmModel").disabled = !styleUsesLlm() || !llmAvailable;
+  } catch (e) { fail("Impossibile caricare gli stili: " + e.message); }
 }
 let llmOk = false, llmAvailable = false;
 async function checkLlm() {
@@ -388,20 +795,39 @@ async function checkLlm() {
     sel.disabled = !s.available || !styleUsesLlm();
     const chosenOk = s.available && s.models.some(m => m === sel.value || m === sel.value + ":latest");
     llmOk = chosenOk;
-    $("llmDot").className = "dot " + (llmOk ? "ok" : s.available ? "warn" : "error");
-    $("llmText").textContent = llmOk ? `LLM locale pronto su ${s.base_url}`
+    const state = llmOk ? "ok" : s.available ? "warn" : "error";
+    const full = llmOk ? `LLM locale pronto su ${s.base_url} (${sel.value})`
       : s.available ? `Il modello '${sel.value}' non è installato. Scaricalo con: ollama pull ${sel.value}` : s.message;
+    setLlmStatus(state, full, llmOk ? "pronto" : s.available ? "modello mancante" : "non raggiungibile");
   } catch (e) {
-    llmOk = false; $("llmDot").className = "dot error"; $("llmText").textContent = "Stato LLM non disponibile: " + e.message;
+    llmOk = false; setLlmStatus("error", "Stato LLM non disponibile: " + e.message, "non disponibile");
   }
 }
-async function rewrite() {
+// Stato LLM: chip breve nell'header (testo completo nel tooltip) e messaggio completo nel menu ⋯.
+function setLlmStatus(state, full, short) {
+  $("llmDot").className = $("llmChipDot").className = "dot " + state;
+  $("llmText").textContent = full;
+  setText($("llmChipText"), short);
+  $("llmChip").title = full;
+}
+// Riscrittura con contatore dei secondi e «Annulla». L'AbortController interrompe solo l'attesa
+// lato client: se Ollama ha già iniziato a generare, il server può completare comunque l'elaborazione.
+let rewriteTick = null;
+async function rewrite({ auto = false } = {}) {
   const text = rawText();
-  if (!text) { toast("Non c'è ancora una trascrizione da riscrivere."); return; }
-  const style = $("style").value, source = sourceKey();
+  if (!text) { toast("Non c'è ancora una trascrizione da riscrivere.", "info"); return; }
+  const style = curStyle, source = sourceKey(), label = styleInfo(style).label || style;
   if (rewriteCtl) rewriteCtl.abort();
   const ctl = rewriteCtl = new AbortController();
-  $("rewrite").disabled = true; $("rewrite").textContent = "Riscrittura…"; $("pen").classList.add("busy");
+  const t0 = performance.now();
+  $("rewrite").disabled = true; $("rewrite").textContent = "Riscrittura…";
+  $("pen").classList.add("busy"); $("pen").setAttribute("aria-busy", "true");
+  $("penBusyLabel").textContent = `${auto ? "Riscrittura automatica" : "Riscrittura"} · ${styleName(style)}…`;
+  const tick = () => setText($("penElapsed"), Math.floor((performance.now() - t0) / 1000) + " s");
+  tick(); clearInterval(rewriteTick); rewriteTick = setInterval(tick, 1000);
+  $("penBusy").hidden = false;
+  if (auto) toast(`Riscrittura automatica avviata (stile ${label}). Puoi annullarla, o disattivarla dal menu ⋯.`, "info");
+  setBusy("rewrite", `${auto ? "riscrittura automatica" : "riscrittura"} AudioPen (${label})…`);
   try {
     const r = await api("/api/rewrite", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -409,29 +835,57 @@ async function rewrite() {
     });
     pens[style] = { text: r.text, model: r.model, seconds: r.processing_seconds, warning: r.warning, source };
     store.set("pens", pens);
-    if ($("style").value === style) refreshPen();
+    if (curStyle === style) refreshPen();
   } catch (e) {
-    if (e.name !== "AbortError") { toast("Riscrittura non riuscita: " + e.message); checkLlm(); }
+    if (e.name !== "AbortError") { fail("Riscrittura non riuscita: " + e.message); checkLlm(); }
+    else if (ctl.userCancelled) toast("Riscrittura annullata: il browser non attende più la risposta, ma Ollama potrebbe completare comunque l'elaborazione già avviata.", "info");
   } finally {
-    if (rewriteCtl === ctl) { rewriteCtl = null; $("rewrite").disabled = false; $("rewrite").textContent = "Riscrivi"; $("pen").classList.remove("busy"); }
+    if (rewriteCtl === ctl) {
+      rewriteCtl = null; clearInterval(rewriteTick); rewriteTick = null; $("penBusy").hidden = true;
+      $("rewrite").disabled = false; $("rewrite").textContent = "Riscrivi";
+      $("pen").classList.remove("busy"); $("pen").setAttribute("aria-busy", "false"); clearBusy("rewrite");
+    }
   }
+}
+function cancelRewrite() {
+  if (!rewriteCtl) return;
+  rewriteCtl.userCancelled = true; rewriteCtl.abort();
 }
 
 // ---------------- server e modello ----------------
+// Controllo periodico del server: ogni 15 s se raggiungibile, ogni 3 s se spento o se sta caricando un modello.
+// Server spento = stato persistente "offline" nella banda e un solo toast, non uno ogni tentativo.
+let healthTimer = null, serverInit = false, offlineNotified = false;
 async function loadHealth() {
-  try {
-    const h = await api("/health");
-    $("engine").textContent = `whisper ${h.model} · ${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+  clearTimeout(healthTimer);
+  let h;
+  try { h = await api("/health"); }
+  catch (e) {
+    clearTimeout(healthTimer);
+    $("engine").textContent = "server non raggiungibile";
+    ui.server = "offline"; ui.busy.delete("srvModel");
+    if (!offlineNotified) { offlineNotified = true; toast("Server non raggiungibile: avvia «python app.py». Riprovo da solo ogni 3 s. (" + e.message + ")"); }
+    renderState();
+    healthTimer = setTimeout(loadHealth, 3000);
+    return;
+  }
+  clearTimeout(healthTimer);
+  const wasOnline = ui.server === "online", wasOffline = ui.server === "offline";
+  $("engine").textContent = `${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+  $("engine").title = `whisper ${h.model} · ${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+  if (!serverInit) {
+    serverInit = true;
     const savedLang = store.get("lang", h.default_language);
     $("lang").value = [...$("lang").options].some(o => o.value === savedLang) ? savedLang : "auto";
-    $("thr").value = store.get("thr", h.rms_threshold); updateThresholdMark();
-    $("toggle").disabled = false;
-    loadModels();
-  } catch (e) {
-    $("engine").textContent = "server non raggiungibile";
-    toast("Server non raggiungibile: avvia «python app.py» e ricarica la pagina. (" + e.message + ")");
-    setTimeout(loadHealth, 3000);
+    setThrFromRms(store.get("thr", h.rms_threshold)); updateThresholdMark();
+    updateListenSummary();
   }
+  ui.server = "online";
+  if (h.loading_model) ui.busy.set("srvModel", `il server sta caricando il modello ${h.model}…`); else ui.busy.delete("srvModel");
+  if (!wasOnline) loadModels();
+  if (wasOffline) { offlineNotified = false; toast("Server di nuovo raggiungibile.", "ok"); checkLlm(); }
+  renderState();
+  healthTimer = setTimeout(loadHealth, h.loading_model ? 3000 : 15000);
 }
 async function loadModels() {
   try {
@@ -439,25 +893,107 @@ async function loadModels() {
     const sel = $("model"); sel.innerHTML = "";
     for (const name of m.available) { const o = document.createElement("option"); o.value = o.textContent = name; sel.append(o); }
     sel.value = m.current; sel.dataset.current = m.current; sel.disabled = false;
-  } catch (e) { toast("Impossibile leggere i modelli: " + e.message); }
+  } catch (e) { fail("Impossibile leggere i modelli: " + e.message); }
 }
 async function switchModel() {
   const sel = $("model"), name = sel.value;
-  if (recording) { toast("Ferma la registrazione prima di cambiare modello."); sel.value = sel.dataset.current; return; }
-  sel.disabled = true; $("toggle").disabled = true; $("sendFile").disabled = true;
-  $("engine").textContent = `caricamento ${name}… (il primo download può richiedere alcuni minuti)`;
+  if (recording) { toast("Ferma la registrazione prima di cambiare modello.", "info"); sel.value = sel.dataset.current; return; }
+  sel.disabled = true;
+  setBusy("model", `caricamento del modello ${name} (il primo download può richiedere alcuni minuti)…`);
+  $("engine").textContent = `caricamento ${name}…`;
   try {
     const r = await api("/api/model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: name }) });
     sel.dataset.current = r.current;
-  } catch (e) { toast("Cambio modello non riuscito: " + e.message); sel.value = sel.dataset.current; }
-  finally { sel.disabled = false; $("sendFile").disabled = !$("file").files.length; loadHealth(); }
+  } catch (e) { fail("Cambio modello non riuscito: " + e.message); sel.value = sel.dataset.current; }
+  finally { sel.disabled = false; clearBusy("model"); loadHealth(); }
 }
 
 // ---------------- microfono e streaming ----------------
 function updateThresholdMark() {
-  const v = parseFloat($("thr").value);
-  $("thrval").textContent = v.toFixed(3);
-  $("thrmark").style.left = Math.min(100, (v / METER_MAX) * 100) + "%";
+  const db = parseFloat($("thr").value), pct = dbPct(db) + "%";
+  $("thrval").textContent = fmtDb(db);
+  $("thr").setAttribute("aria-valuetext", fmtDb(db) + " (RMS " + thrRms().toFixed(4) + ")");
+  $("thrmark").style.left = pct; $("thrzone").style.width = pct;
+  renderMeterRead();
+}
+// Livello corrente: barra, colore "voce" e lettura numerica. rms = null azzera il meter.
+let meterDb = null;
+function setLevel(rms) {
+  const lv = $("level");
+  if (rms == null) { meterDb = null; lv.style.width = "0"; lv.classList.remove("voice"); renderMeterRead(); return; }
+  meterDb = rmsToDb(rms);
+  lv.style.width = dbPct(meterDb) + "%";
+  lv.classList.toggle("voice", rms >= thrRms());
+  renderMeterRead();
+  setReelSpeed(meterDb);
+}
+// Velocità delle bobine: livello smussato con isteresi → due sole marce. La marcia alta mette in moto
+// la rotazione annidata .reel-boost (solo play-state, mai la durata): nessun salto di fase.
+const REEL_BOOST_ON = -32, REEL_BOOST_OFF = -40;
+let reelDb = null, reelBoost = false;
+function setReelSpeed(db) {
+  const svg = $("bandReels");
+  if (!svg) return;
+  if (db == null || !isFinite(db)) reelDb = null;
+  else reelDb = reelDb == null ? db : reelDb + 0.25 * (db - reelDb);
+  const boost = reelDb != null && (reelBoost ? reelDb > REEL_BOOST_OFF : reelDb > REEL_BOOST_ON);
+  if (boost === reelBoost) return;
+  reelBoost = boost;
+  svg.classList.toggle("boost", boost);
+}
+function renderMeterRead() {
+  const thr = "soglia " + fmtDb(parseFloat($("thr").value));
+  const el = $("meterRead");
+  if (meterDb == null) { if (el.textContent !== thr) el.textContent = thr; return; }
+  el.innerHTML = "<b>" + fmtDb(meterDb) + "</b> · " + thr;
+}
+
+// ---- Anteprima del livello da fermo ----
+// Microfono aperto solo se: casella attiva, pannello «Impostazioni di ascolto» aperto, nessuna registrazione
+// in corso o in avvio, scheda visibile. In tutti gli altri casi lo stream viene chiuso subito (spia del microfono spenta).
+const preview = { stream: null, ctx: null, timer: null, gen: 0, device: null };
+function previewWanted() {
+  return $("preview").checked && $("listenOpts").open && !recording && !ui.starting && !ui.flushing
+         && document.visibilityState === "visible" && !!navigator.mediaDevices?.getUserMedia;
+}
+function stopPreview() {
+  preview.gen++;  // invalida eventuali getUserMedia ancora in attesa
+  clearInterval(preview.timer); preview.timer = null;
+  if (preview.stream) { preview.stream.getTracks().forEach(t => t.stop()); preview.stream = null; }
+  if (preview.ctx) { preview.ctx.close().catch(() => {}); preview.ctx = null; }
+  preview.device = null;
+  $("meter").classList.remove("preview");
+  if (!recording) setLevel(null);
+}
+async function syncPreview() {
+  const want = previewWanted(), device = $("mic").value;
+  if (!want || (preview.stream && preview.device !== device)) stopPreview();
+  if (!want || preview.stream || preview.timer === -1) return;
+  const gen = ++preview.gen; preview.timer = -1;  // -1: richiesta in corso
+  let st;
+  try {
+    st = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: device ? { exact: device } : undefined, channelCount: 1,
+               echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
+  } catch (e) {
+    if (gen === preview.gen) preview.timer = null;
+    setText($("previewNote"), "Anteprima non disponibile: " + micError(e));
+    return;
+  }
+  if (gen !== preview.gen || !previewWanted()) { st.getTracks().forEach(t => t.stop()); if (gen === preview.gen) preview.timer = null; return; }
+  setText($("previewNote"), "");
+  const ac = new AudioContext(), an = ac.createAnalyser();
+  an.fftSize = 2048; ac.createMediaStreamSource(st).connect(an);  // l'analizzatore non è collegato all'uscita: nessun audio riprodotto
+  const buf = new Float32Array(an.fftSize);
+  preview.stream = st; preview.ctx = ac; preview.device = device;
+  $("meter").classList.add("preview");
+  preview.timer = setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    let sum = 0; for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+    setLevel(Math.sqrt(sum / buf.length));
+  }, 100);
+  listMics();  // dopo il permesso i nomi dei microfoni diventano leggibili
 }
 async function listMics() {
   if (!navigator.mediaDevices?.enumerateDevices) return;
@@ -470,6 +1006,15 @@ async function listMics() {
     o.value = d.deviceId; o.textContent = d.label || `Microfono ${i + 1}`; sel.append(o);
   });
   sel.value = current;
+  updateListenSummary();
+}
+// Sintesi delle impostazioni di ascolto, leggibile anche con il pannello chiuso.
+function updateListenSummary() {
+  const mic = ($("mic").selectedOptions[0] || {}).textContent || "Predefinito di sistema";
+  const lang = $("lang").value === "auto" ? "lingua auto" : ($("lang").selectedOptions[0] || {}).textContent || $("lang").value;
+  const parts = [mic, lang, "soglia " + fmtDb(parseFloat($("thr").value))];
+  if ($("prompt").value.trim()) parts.push("contesto impostato");
+  setText($("listenSummary"), "· " + parts.join(" · "));
 }
 function micError(e) {
   switch (e.name) {
@@ -480,13 +1025,14 @@ function micError(e) {
   }
 }
 function sendConfig() {
-  store.set("lang", $("lang").value); store.set("thr", parseFloat($("thr").value)); store.set("prompt", $("prompt").value);
+  store.set("lang", $("lang").value); store.set("thr", thrRms()); store.set("prompt", $("prompt").value);
   if (ws && ws.readyState === WebSocket.OPEN)
-    ws.send(JSON.stringify({ type: "config", language: $("lang").value, rms_threshold: parseFloat($("thr").value), initial_prompt: $("prompt").value }));
+    ws.send(JSON.stringify({ type: "config", language: $("lang").value, rms_threshold: thrRms(), initial_prompt: $("prompt").value }));
 }
 async function start() {
-  if (!navigator.mediaDevices?.getUserMedia) { toast("Il browser non supporta l'accesso al microfono (serve http://localhost o https)."); return; }
-  $("toggle").disabled = true;
+  if (!navigator.mediaDevices?.getUserMedia) { fail("Il browser non supporta l'accesso al microfono (serve http://localhost o https)."); return; }
+  ui.starting = true; clearError(false); renderState();
+  stopPreview();  // un solo stream alla volta: la registrazione prende il posto dell'anteprima
   try {
     const deviceId = $("mic").value;
     // Niente soppressione del rumore del browser: taglia consonanti e sillabe deboli e peggiora la fedeltà.
@@ -494,7 +1040,7 @@ async function start() {
       audio: { deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1,
                echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
-  } catch (e) { toast(micError(e)); $("toggle").disabled = false; return; }
+  } catch (e) { ui.starting = false; fail(micError(e)); syncPreview(); return; }
   listMics();
 
   try {
@@ -506,17 +1052,18 @@ async function start() {
     node = new AudioWorkletNode(ctx, "capture");
     const mute = ctx.createGain(); mute.gain.value = 0;  // tiene attivo il grafo senza riprodurre audio
     src.connect(node).connect(mute).connect(ctx.destination);
-  } catch (e) { toast("Impossibile avviare l'elaborazione audio: " + e.message); cleanup(); return; }
+  } catch (e) { cleanup(); fail("Impossibile avviare l'elaborazione audio: " + e.message); return; }
 
   sessionOffset = lastOffset(); sessionNew = 0;
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  let wsFailed = false;  // onerror è sempre seguito da onclose: un solo toast per lo stesso guasto
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     sendConfig();
-    recording = true;
-    $("toggle").textContent = "Ferma"; $("toggle").classList.add("recording"); $("toggle").disabled = false;
-    setState("listening", "in ascolto");
+    recording = true; ui.starting = false; ui.seg = false; ui.recStart = performance.now();
+    clearInterval(ui.recTimer); ui.recTimer = setInterval(renderRecTime, 250);
+    clearError(false); renderState();
   };
   ws.onmessage = (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
@@ -525,30 +1072,29 @@ async function start() {
       addLine(m.text, sessionOffset + m.offset, `${m.language} · ${m.audio_seconds}s audio · ${m.processing_seconds}s`,
               { lang: m.language, end: sessionOffset + m.offset + m.audio_seconds });
     } else if (m.type === "status") {
-      if (recording) setState(m.state, m.state === "transcribing" ? "trascrizione…" : "in ascolto");
+      ui.seg = m.state === "transcribing"; renderState();
     } else if (m.type === "error") {
-      toast(m.message);
+      fail(m.message);
     } else if (m.type === "flushed") {
       ws.close(1000);
-      if (sessionNew && $("auto").checked && canRewrite()) rewrite();
+      if (sessionNew && $("auto").checked && canRewrite()) rewrite({ auto: true });
     }
   };
-  ws.onerror = () => toast("Errore di connessione WebSocket con il server.");
+  ws.onerror = () => { wsFailed = true; fail("Errore di connessione WebSocket con il server."); };
   ws.onclose = (ev) => {
-    if (recording && ev.code !== 1000) toast(`Connessione chiusa dal server (codice ${ev.code}).`);
+    const abnormal = ev.code !== 1000;
+    if (abnormal && recording && !wsFailed) fail(`Connessione chiusa dal server (codice ${ev.code}).`);
     cleanup();
+    if (abnormal) loadHealth();  // server spento? la banda passa a "offline" senza aspettare il prossimo controllo
   };
   node.port.onmessage = ({ data }) => {
-    $("level").style.width = Math.min(100, (data.rms / METER_MAX) * 100) + "%";
-    $("level").style.background = data.rms >= parseFloat($("thr").value) ? "var(--ok)" : "var(--muted)";
+    setLevel(data.rms);
     if (ws && ws.readyState === WebSocket.OPEN && recording) ws.send(data.samples.buffer);
   };
 }
 function stop() {
-  recording = false;
-  $("toggle").disabled = true;
-  setState("transcribing", "ultimo segmento…");
-  stopAudio();
+  recording = false; ui.flushing = true; ui.seg = false; clearInterval(ui.recTimer);
+  stopAudio(); renderState();
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ type: "flush" }));  // il server trascrive l'ultimo pezzo e risponde "flushed"
     setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000); }, 30000);
@@ -558,54 +1104,102 @@ function stopAudio() {
   if (node) { node.port.onmessage = null; node.disconnect(); node = null; }
   if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
-  $("level").style.width = "0";
+  setLevel(null);
 }
 function cleanup() {
   recording = false;
   stopAudio();
   ws = null;
-  $("toggle").textContent = "Avvia"; $("toggle").classList.remove("recording"); $("toggle").disabled = false;
-  setState("", "fermo");
+  ui.starting = false; ui.flushing = false; ui.seg = false; clearInterval(ui.recTimer);
+  renderState();
+  syncPreview();  // a registrazione finita l'anteprima riprende, se il pannello è ancora aperto
 }
 
 // ---------------- eventi ----------------
 function toggleRecording() {
-  if ($("toggle").disabled) { toast(recording ? "Attendi la fine dell'ultimo segmento." : "Server o microfono non ancora pronti."); return; }
+  if ($("toggle").disabled) {
+    toast(ui.flushing ? "Attendi la fine dell'ultimo segmento." : ui.server === "offline" ? "Il server è spento: avvia «python app.py»." : "Server o microfono non ancora pronti.", "info");
+    return;
+  }
   recording ? stop() : start();
 }
 function selectStyle(id) {
-  $("style").value = id;
+  curStyle = id;
+  for (const b of $("styleCtl").children) b.setAttribute("aria-pressed", String(b.dataset.style === id));
   store.set("style", id); $("llmModel").disabled = !styleUsesLlm() || !llmAvailable; refreshPen();
 }
 $("toggle").onclick = toggleRecording;
-$("thr").oninput = updateThresholdMark;
+$("thr").oninput = () => { updateThresholdMark(); updateListenSummary(); };
 $("thr").onchange = sendConfig;
-$("lang").onchange = sendConfig;
+$("lang").onchange = () => { sendConfig(); updateListenSummary(); };
+$("mic").onchange = () => { updateListenSummary(); syncPreview(); };
+$("preview").onchange = () => { store.set("preview", $("preview").checked); setText($("previewNote"), ""); syncPreview(); };
 $("prompt").onchange = sendConfig;
+$("prompt").oninput = updateListenSummary;
 $("model").onchange = switchModel;
-$("style").onchange = () => selectStyle($("style").value);
 $("llmModel").onchange = () => { store.set("llmModel", $("llmModel").value); checkLlm(); };
 $("auto").onchange = () => store.set("auto", $("auto").checked);
-$("rewrite").onclick = rewrite;
+$("rewrite").onclick = () => rewrite();
+$("penCancel").onclick = cancelRewrite;
+$("showMeta").onchange = () => { $("transcript").classList.toggle("show-meta", $("showMeta").checked); store.set("showMeta", $("showMeta").checked); };
+// Menu ⋯ della versione AudioPen: si chiude con un clic fuori o con Esc.
+function setPenMenuOpen(open) {
+  $("penMenu").hidden = !open; $("penMenuBtn").setAttribute("aria-expanded", String(open));
+}
+$("penMenuBtn").onclick = (e) => { e.stopPropagation(); setPenMenuOpen($("penMenu").hidden); };
+document.addEventListener("click", (e) => { if (!$("penMenu").hidden && !e.target.closest(".menu-wrap")) setPenMenuOpen(false); });
 
 $("rawCopy").onclick = (e) => copy(rawText(), e.target);
-$("rawTxt").onclick = () => lines.length ? download(`trascrizione-${stamp()}.txt`, lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n") + "\n", "text/plain") : toast("Trascrizione vuota.");
-$("rawMd").onclick = () => lines.length ? download(`trascrizione-${stamp()}.md`, "# Trascrizione fedele\n\n" + lines.map(l => `- **${fmt(l.offset)}** ${l.text}`).join("\n") + "\n", "text/markdown") : toast("Trascrizione vuota.");
-$("rawClear").onclick = () => {
-  if (recording) { toast("Ferma la registrazione prima di svuotare."); return; }
+$("rawTxt").onclick = () => lines.length ? download(`trascrizione-${stamp()}.txt`, lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n") + "\n", "text/plain") : toast("Trascrizione vuota.", "info");
+$("rawMd").onclick = () => lines.length ? download(`trascrizione-${stamp()}.md`, "# Trascrizione fedele\n\n" + lines.map(l => `- **${fmt(l.offset)}** ${l.text}`).join("\n") + "\n", "text/markdown") : toast("Trascrizione vuota.", "info");
+// «Svuota» con Annulla per 10 s: l'istantanea resta solo in memoria e scade con il toast,
+// oppure appena arriva nuovo testo (ripristinarla allora mescolerebbe due sessioni).
+const UNDO_MS = 10000;
+let clearUndo = null;  // { snap: { lines, pens }, toast }
+function renderTranscript() { $("transcript").innerHTML = ""; lines.forEach(renderLine); updateRawMeta(); refreshPen(); }
+function dropClearUndo() { if (clearUndo) { const t = clearUndo.toast; clearUndo = null; dismissToast(t); } }
+function clearTranscript() {
+  if (recording) { toast("Ferma la registrazione prima di svuotare.", "info"); return; }
+  if (!lines.length && !Object.keys(pens).length) { toast("La trascrizione è già vuota.", "info"); return; }
+  dropClearUndo();
+  const snap = { lines: lines.slice(), pens: { ...pens } }, n = lines.length;
   lines.length = 0; pens = {}; store.set("lines", lines); store.set("pens", pens);
-  $("transcript").innerHTML = ""; updateRawMeta(); refreshPen();
-};
+  renderTranscript();
+  const entry = { snap, toast: null };
+  entry.toast = toast(`Trascrizione svuotata (${n} segment${n === 1 ? "o" : "i"}).`, "info", {
+    duration: UNDO_MS, action: { label: "Annulla", run: () => undoClear(entry) },
+    onClose: () => { if (clearUndo === entry) clearUndo = null; },
+  });
+  clearUndo = entry;
+}
+function undoClear(entry = clearUndo) {
+  if (!entry || entry.snap == null) return false;
+  const { snap } = entry; entry.snap = null;
+  if (clearUndo === entry) { clearUndo = null; dismissToast(entry.toast); }
+  lines.length = 0; lines.push(...snap.lines); pens = snap.pens;
+  store.set("lines", lines); store.set("pens", pens);
+  renderTranscript();
+  toast("Trascrizione e versioni AudioPen ripristinate.", "ok");
+  return true;
+}
+$("rawClear").onclick = clearTranscript;
 const penText = () => (currentPen() || {}).text || "";
 $("penCopy").onclick = (e) => copy(penText(), e.target);
-$("penTxt").onclick = () => penText() ? download(`audiopen-${$("style").value}-${stamp()}.txt`,
-  penText().replace(/^#{1,3}\s+/gm, "").replace(/^(\s*)[-*]\s+\[[ xX]\]\s+/gm, "$1- ").replace(/\*\*(.+?)\*\*/g, "$1") + "\n", "text/plain") : toast("Nessuna versione AudioPen da scaricare.");
-$("penMd").onclick = () => penText() ? download(`audiopen-${$("style").value}-${stamp()}.md`, penText() + "\n", "text/markdown") : toast("Nessuna versione AudioPen da scaricare.");
+$("penTxt").onclick = () => penText() ? download(`audiopen-${curStyle}-${stamp()}.txt`,
+  penText().replace(/^#{1,3}\s+/gm, "").replace(/^(\s*)[-*]\s+\[[ xX]\]\s+/gm, "$1- ").replace(/\*\*(.+?)\*\*/g, "$1") + "\n", "text/plain") : toast("Nessuna versione AudioPen da scaricare.", "info");
+$("penMd").onclick = () => penText() ? download(`audiopen-${curStyle}-${stamp()}.md`, penText() + "\n", "text/markdown") : toast("Nessuna versione AudioPen da scaricare.", "info");
 
-$("file").onchange = () => ($("sendFile").disabled = !$("file").files.length);
-$("sendFile").onclick = async () => {
-  const f = $("file").files[0]; if (!f) return;
-  $("sendFile").disabled = true; $("fileResult").textContent = `Trascrizione di «${f.name}» in corso…`;
+// «Importa file…» accanto ad Avvia: il file è una sorgente alternativa al microfono e parte subito.
+$("importFile").onclick = () => { if (!$("importFile").disabled) $("file").click(); };
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  $("file").value = "";  // permette di reimportare lo stesso file
+  if (f) transcribeFile(f);
+};
+async function transcribeFile(f) {
+  if (ui.busy.has("file")) return;
+  $("fileResult").textContent = `Trascrizione di «${f.name}» in corso…`;
+  setBusy("file", `trascrizione del file «${f.name}»…`);
   try {
     const q = new URLSearchParams({ language: $("lang").value });
     if ($("prompt").value.trim()) q.set("initial_prompt", $("prompt").value.trim());
@@ -615,10 +1209,11 @@ $("sendFile").onclick = async () => {
     $("fileResult").textContent = j.segments.length
       ? `«${f.name}»: ${j.audio_seconds}s di audio trascritti in ${j.processing_seconds}s e aggiunti alla trascrizione.`
       : `«${f.name}»: nessun parlato rilevato.`;
-    if (j.segments.length && $("auto").checked && canRewrite()) rewrite();
-  } catch (e) { $("fileResult").textContent = ""; toast("Trascrizione del file non riuscita: " + e.message); }
-  finally { $("sendFile").disabled = false; }
-};
+    clearBusy("file");
+    if (j.segments.length && $("auto").checked && canRewrite()) rewrite({ auto: true });
+  } catch (e) { $("fileResult").textContent = ""; fail("Trascrizione del file non riuscita: " + e.message); }
+  finally { clearBusy("file"); }
+}
 navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
 
 // ---------------- Obsidian ----------------
@@ -647,7 +1242,7 @@ function notePayload() {
   return {
     title: $("obsTitle").value.trim(),
     tags: $("obsTags").value,
-    style: pen ? $("style").value : "",  // senza versione AudioPen il corpo è la trascrizione fedele
+    style: pen ? curStyle : "",  // senza versione AudioPen il corpo è la trascrizione fedele
     language: lang,
     model: $("model").dataset.current || "",
     llm_model: pen && styleUsesLlm() ? pen.model : "",
@@ -658,7 +1253,7 @@ function notePayload() {
 }
 function hasNote() {
   if (lines.length || currentPen()) return true;
-  toast("Niente da salvare: registra o trascrivi prima qualcosa.");
+  toast("Niente da salvare: registra o trascrivi prima qualcosa.", "info");
   return false;
 }
 async function withBusy(btn, label, fn) {
@@ -666,16 +1261,35 @@ async function withBusy(btn, label, fn) {
   const o = btn.textContent; btn.disabled = true; btn.textContent = label;
   try { await fn(); } finally { btn.disabled = false; btn.textContent = o; }
 }
-async function obsidianSave() {
+// Azione primaria (pulsante nella toolbar AudioPen e Ctrl+S): vault impostato → salva, altrimenti scarica il .md.
+function primarySave() {
+  return $("obsVault").value.trim() ? obsidianSave($("penSave")) : obsidianDownload($("penSave"));
+}
+// Sintesi della destinazione nel sommario del pannello Obsidian, leggibile anche a pannello chiuso.
+function updateObsDest() {
+  const vault = $("obsVault").value.trim(), sub = $("obsSub").value.trim().replace(/^[\\/]+|[\\/]+$/g, "");
+  const el = $("obsDest");
+  if (!vault) {
+    el.textContent = "→ vault non impostato: Ctrl+S scarica il .md"; el.title = ""; el.classList.add("unset");
+  } else {
+    const name = vault.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || vault;
+    el.textContent = "→ " + name + (sub ? "/" + sub : "");
+    el.title = vault + (sub ? " → " + sub : ""); el.classList.remove("unset");
+  }
+  const btn = $("penSave");
+  if (!btn.disabled) btn.textContent = vault ? "Salva nel Vault" : "Scarica nota .md";
+  btn.title = (vault ? "Salva la nota nel vault Obsidian" : "Vault non impostato: scarica la nota Obsidian in .md") + " (Ctrl+S)";
+}
+async function obsidianSave(btn = $("obsSave")) {
   if (!hasNote()) return;
   const vault = $("obsVault").value.trim();
   if (!vault) {
     $("obsPanel").open = true; $("obsVault").focus();
-    toast("Indica il percorso del vault Obsidian, oppure usa «Scarica .md Obsidian».");
+    toast("Indica il percorso del vault Obsidian, oppure usa «Scarica .md Obsidian».", "info");
     return;
   }
   persistObsidian();
-  await withBusy($("obsSave"), "Salvataggio…", async () => {
+  await withBusy(btn, "Salvataggio…", async () => {
     try {
       const r = await api("/api/obsidian/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
@@ -684,13 +1298,13 @@ async function obsidianSave() {
       rememberTags();
       $("obsResult").textContent = "Salvata: " + r.path;
       toast("Nota salvata nel vault: " + r.relative_path, "ok");
-    } catch (e) { toast("Salvataggio nel vault non riuscito: " + e.message); }
+    } catch (e) { fail("Salvataggio nel vault non riuscito: " + e.message); }
   });
 }
-async function obsidianDownload() {
+async function obsidianDownload(btn = $("obsDownload")) {
   if (!hasNote()) return;
   persistObsidian();
-  await withBusy($("obsDownload"), "Preparazione…", async () => {
+  await withBusy(btn, "Preparazione…", async () => {
     try {
       // Stesso generatore del salvataggio nel vault: il file scaricato è identico.
       const r = await api("/api/obsidian/markdown", {
@@ -699,7 +1313,7 @@ async function obsidianDownload() {
       download(r.filename, r.markdown, "text/markdown");
       rememberTags();
       $("obsResult").textContent = "Scaricata: " + r.filename;
-    } catch (e) { toast("Creazione del Markdown non riuscita: " + e.message); }
+    } catch (e) { fail("Creazione del Markdown non riuscita: " + e.message); }
   });
 }
 async function loadObsidianConfig() {
@@ -710,11 +1324,18 @@ async function loadObsidianConfig() {
   // Ciò che l'utente ha salvato nel browser vince sui valori predefiniti del server.
   $("obsVault").value = store.get("obsVault", null) ?? cfg.vault_path ?? "";
   $("obsSub").value = store.get("obsSub", null) ?? cfg.subfolder ?? "";
+  updateObsDest();
 }
-$("obsSave").onclick = obsidianSave;
-$("obsDownload").onclick = obsidianDownload;
+$("obsSave").onclick = () => obsidianSave();
+$("obsDownload").onclick = () => obsidianDownload();
+$("penSave").onclick = () => primarySave();
 for (const id of ["obsVault", "obsSub", "obsTags"]) $(id).addEventListener("change", persistObsidian);
-$("obsPanel").addEventListener("toggle", () => store.set("obsOpen", $("obsPanel").open));
+for (const id of ["obsVault", "obsSub"]) $(id).addEventListener("input", updateObsDest);
+// Chiave nuova: la precedente («obsOpen») valeva true per tutti perché il pannello partiva aperto.
+$("obsPanel").addEventListener("toggle", () => store.set("obsPanelOpen", $("obsPanel").open));
+$("listenOpts").addEventListener("toggle", () => { store.set("listenOpen", $("listenOpts").open); syncPreview(); });
+document.addEventListener("visibilitychange", syncPreview);
+window.addEventListener("pagehide", stopPreview);
 
 // ---------------- scorciatoie da tastiera ----------------
 const STYLE_KEYS = ["fedele", "pulizia", "nota", "punti"];
@@ -739,6 +1360,7 @@ document.addEventListener("keydown", (e) => {
 
   if (e.key === "Escape") {
     if (!$("keys").hidden) { e.preventDefault(); setKeysOpen(false); $("keysBtn").focus(); }
+    else if (!$("penMenu").hidden) { e.preventDefault(); setPenMenuOpen(false); $("penMenuBtn").focus(); }
     else if (typing) e.target.blur();
     return;
   }
@@ -746,18 +1368,23 @@ document.addEventListener("keydown", (e) => {
   if (ctrl && !e.altKey && !e.shiftKey && e.key === "Enter") {
     e.preventDefault();
     if (e.repeat) return;
-    if (!rawText()) toast("Non c'è ancora una trascrizione da riscrivere.");
-    else if (!canRewrite()) toast("LLM locale non pronto: avvia Ollama o scegli lo stile Fedele (Alt+1).");
+    if (!rawText()) toast("Non c'è ancora una trascrizione da riscrivere.", "info");
+    else if (!canRewrite()) toast("LLM locale non pronto: avvia Ollama o scegli lo stile Fedele (Alt+1).", "warn");
     else rewrite();
     return;
   }
   if (ctrl && !e.altKey && !e.shiftKey && (key === "s" || e.code === "KeyS")) {
     e.preventDefault();  // blocca «Salva pagina» del browser
-    if (!e.repeat) ($("obsVault").value.trim() ? obsidianSave() : obsidianDownload());
+    if (!e.repeat) primarySave();  // vault impostato → salva, altrimenti scarica il .md (come prima)
     return;
   }
-  if (typing) return;
+  if (typing) return;  // Ctrl+Z nei campi resta l'annulla del testo
 
+  if (ctrl && !e.altKey && !e.shiftKey && e.code === "KeyZ" && clearUndo) {
+    e.preventDefault();
+    if (!e.repeat) undoClear();
+    return;
+  }
   if (ctrl && e.shiftKey && !e.altKey && e.code === "KeyC") {
     e.preventDefault();
     if (!e.repeat) copy(penText(), $("penCopy"), "Copiato: versione AudioPen");
@@ -785,16 +1412,146 @@ document.addEventListener("keydown", (e) => {
 // Su un pulsante o una casella a fuoco lo Spazio "clicca" al rilascio: lo si annulla se l'ha già gestito la scorciatoia.
 document.addEventListener("keyup", (e) => { if (e.key === " " && spaceHandled) { e.preventDefault(); spaceHandled = false; } });
 
+// ---------------- terminale / log ----------------
+const LOG_RANK = { DEBUG: 10, INFO: 20, WARN: 30, ERROR: 40 };
+const LOG_MIN = { ALL: 0, INFO: 20, WARN: 30, ERROR: 40 };
+const LOG_MAX_ROWS = 1500;
+const logState = {
+  es: null, boot: null, lastId: 0, minRank: 0, stick: true, pending: 0, unread: 0, unreadErr: false,
+  seen: store.get("logSeen", { boot: null, id: 0 }), pollTimer: null, retryTimer: null,
+};
+const rankOf = (level) => LOG_RANK[level] ?? 20;
+function logTime(ts) { return (ts || "").slice(11, 23) || "--:--:--"; }
+function logLine(e) { return `${e.ts} ${e.level.padEnd(5)} ${e.logger} | ${e.message}` + (e.exc ? "\n" + e.exc : ""); }
+function setLogConn(state, label) { $("logDot").className = "dot " + state; $("logConn").textContent = label; }
+function logAtBottom() { const el = $("log"); return el.scrollHeight - el.scrollTop - el.clientHeight < 24; }
+function logScrollToEnd() {
+  const el = $("log"); el.scrollTop = el.scrollHeight;
+  logState.stick = true; logState.pending = 0; $("logJump").hidden = true;
+}
+function logPanelVisible() { return $("logPanel").open && document.visibilityState === "visible"; }
+function isUnseen(boot, id) { return logState.seen.boot !== boot || id > logState.seen.id; }
+function markLogSeen() {
+  if (!logState.boot) return;
+  logState.seen = { boot: logState.boot, id: logState.lastId }; store.set("logSeen", logState.seen);
+  logState.unread = 0; logState.unreadErr = false; renderLogBadge();
+}
+function renderLogBadge() {
+  const b = $("logBadge"), n = logState.unread;
+  b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n);
+  b.classList.toggle("err", logState.unreadErr);
+  b.title = n ? `${n} avvisi o errori non letti` : "";
+}
+function trimLog() {
+  const el = $("log");
+  while (el.childElementCount > LOG_MAX_ROWS) el.firstElementChild.remove();
+}
+function appendLogMark(text) {
+  const m = document.createElement("div"); m.className = "mark"; m.textContent = text;
+  $("log").append(m); trimLog();
+  if (logState.stick) logScrollToEnd();
+}
+function appendLogEntry(e) {
+  // Solo textContent: il contenuto dei log (testo trascritto, nomi di file) non viene mai interpretato come HTML.
+  const row = document.createElement("div");
+  row.className = "ln l-" + e.level; row._entry = e;
+  const ts = document.createElement("span"); ts.className = "ts"; ts.textContent = logTime(e.ts); ts.title = e.ts;
+  const lv = document.createElement("span"); lv.className = "lv"; lv.textContent = e.level;
+  const body = document.createElement("span"); body.className = "body";
+  const src = document.createElement("span"); src.className = "src"; src.textContent = e.logger + " · ";
+  const msg = document.createElement("span"); msg.className = "msg"; msg.textContent = e.message;
+  body.append(src, msg);
+  if (e.exc) { const x = document.createElement("span"); x.className = "exc"; x.textContent = e.exc; body.append(x); }
+  row.append(ts, lv, body);
+  row.hidden = rankOf(e.level) < logState.minRank;
+  $("log").append(row); trimLog();
+  if (row.hidden) return;
+  if (logState.stick) logScrollToEnd();
+  else { logState.pending++; $("logJump").textContent = logState.pending === 1 ? "↓ 1 nuova riga" : `↓ ${logState.pending} nuove righe`; $("logJump").hidden = false; }
+}
+function handleLogEntry(e) {
+  if (e.id <= logState.lastId) return;  // già ricevuta (ripresa dopo una riconnessione)
+  if (logState.lastId && e.id > logState.lastId + 1)
+    appendLogMark(`… ${e.id - logState.lastId - 1} righe non ricevute (uscite dal buffer del server o scartate per lentezza)`);
+  logState.lastId = e.id;
+  appendLogEntry(e);
+  if (logPanelVisible()) markLogSeen();
+  else if (rankOf(e.level) >= LOG_RANK.WARN && isUnseen(logState.boot, e.id)) {
+    logState.unread++; if (e.level === "ERROR") logState.unreadErr = true; renderLogBadge();
+  }
+}
+function connectLogs() {
+  if (logState.es) return;
+  clearInterval(logState.pollTimer); logState.pollTimer = null;
+  clearTimeout(logState.retryTimer);
+  setLogConn("busy", "connessione…");
+  const es = logState.es = new EventSource("/api/logs/stream");
+  es.addEventListener("hello", (ev) => {
+    let h; try { h = JSON.parse(ev.data); } catch { return; }
+    if (logState.boot && h.boot !== logState.boot) { appendLogMark("— server riavviato —"); logState.lastId = 0; }
+    logState.boot = h.boot;
+    setLogConn("ok", "in diretta");
+  });
+  es.addEventListener("log", (ev) => { try { handleLogEntry(JSON.parse(ev.data)); } catch (err) { console.warn("Riga di log non valida", err); } });
+  es.addEventListener("bye", () => { appendLogMark("— il server si sta arrestando —"); setLogConn("busy", "server arrestato, riconnessione…"); });
+  es.onerror = () => {
+    if (es.readyState === EventSource.CLOSED) {
+      // Risposta non valida (es. 403): EventSource non riprova da solo.
+      logState.es = null; setLogConn("error", "stream non disponibile, nuovo tentativo tra 5 s");
+      logState.retryTimer = setTimeout(connectLogs, 5000);
+    } else setLogConn("busy", "riconnessione…");
+  };
+}
+// Finché lo stream non è mai stato aperto basta un controllo leggero per il contatore di avvisi ed errori.
+async function pollLogUnread() {
+  if (logState.es) return;
+  try {
+    const r = await api("/api/logs/recent?level=WARN");
+    const fresh = r.entries.filter(e => isUnseen(r.boot, e.id));
+    logState.unread = fresh.length; logState.unreadErr = fresh.some(e => e.level === "ERROR"); renderLogBadge();
+  } catch { /* server non raggiungibile: lo segnala già l'header */ }
+}
+function setLogLevel(level) {
+  logState.minRank = LOG_MIN[level] ?? 0; store.set("logLevel", level);
+  for (const b of document.querySelectorAll(".log-filter button")) b.setAttribute("aria-pressed", String(b.dataset.level === level));
+  for (const row of $("log").querySelectorAll(".ln")) row.hidden = rankOf(row._entry.level) < logState.minRank;
+  logScrollToEnd();
+}
+for (const b of document.querySelectorAll(".log-filter button")) b.onclick = () => setLogLevel(b.dataset.level);
+$("log").addEventListener("scroll", () => {
+  logState.stick = logAtBottom();
+  if (logState.stick) { logState.pending = 0; $("logJump").hidden = true; }
+});
+$("logJump").onclick = logScrollToEnd;
+$("logCopy").onclick = (e) => copy([...$("log").querySelectorAll(".ln")].filter(r => !r.hidden).map(r => logLine(r._entry)).join("\n"), e.target);
+$("logClear").onclick = () => { $("log").innerHTML = ""; logScrollToEnd(); };
+$("logPanel").addEventListener("toggle", () => {
+  store.set("logOpen", $("logPanel").open);
+  if ($("logPanel").open) { connectLogs(); markLogSeen(); requestAnimationFrame(logScrollToEnd); }
+});
+document.addEventListener("visibilitychange", () => { if (logPanelVisible()) markLogSeen(); });
+
 // ---------------- avvio ----------------
+setLogLevel(store.get("logLevel", "ALL"));
+$("logPanel").open = store.get("logOpen", false);
+if (!$("logPanel").open) { pollLogUnread(); logState.pollTimer = setInterval(pollLogUnread, 10000); }
 $("prompt").value = store.get("prompt", "");
 $("auto").checked = store.get("auto", true);
 $("obsTags").value = store.get("obsTags", "voice-note");
-$("obsPanel").open = store.get("obsOpen", true);
+$("obsPanel").open = store.get("obsPanelOpen", false);
+$("listenOpts").open = store.get("listenOpen", false);
+$("showMeta").checked = store.get("showMeta", false);
+$("preview").checked = store.get("preview", true);
+$("transcript").classList.toggle("show-meta", $("showMeta").checked);
 renderTagHistory();
+updateObsDest();
 loadObsidianConfig();
+updateListenSummary();
 lines.forEach(renderLine); updateRawMeta();
+renderState();
 updateThresholdMark();
 listMics();
+syncPreview();
 loadHealth();
 loadStyles();
 checkLlm();
