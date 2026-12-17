@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trascrizione live · faster-whisper</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e2e0d8; --soft: #f0eee8;
+    --accent: #c2410c; --ok: #15803d; --warn: #b45309; --err: #b91c1c;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --muted: #9a9890; --line: #33322e; --soft: #262624; --accent: #fb923c; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 0; }
+  #engine { font: 12px var(--mono); color: var(--muted); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-top: 16px; }
+  .row { display: flex; gap: 14px; align-items: flex-end; flex-wrap: wrap; }
+  label { font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+  label.inline { flex-direction: row; align-items: center; gap: 6px; }
+  select, textarea { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); }
+  select { min-width: 140px; }
+  textarea { width: 100%; resize: vertical; min-height: 44px; font-size: 14px; }
+  input[type=range] { min-width: 150px; }
+  button { font: inherit; padding: 7px 13px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--muted); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  #toggle { min-width: 130px; }
+  #toggle.recording { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  .small { font-size: 12px; padding: 5px 10px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-left: auto; padding-bottom: 6px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); flex: none; }
+  .dot.listening, .dot.ok { background: var(--ok); } .dot.transcribing, .dot.warn { background: var(--warn); } .dot.error { background: var(--err); }
+  .meter { position: relative; height: 8px; background: var(--line); border-radius: 4px; margin-top: 14px; overflow: hidden; }
+  #level { height: 100%; width: 0; background: var(--ok); transition: width 60ms linear; }
+  #thrmark { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--accent); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .context { margin-top: 14px; }
+  .views { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
+  @media (min-width: 900px) { .views { grid-template-columns: 1fr 1fr; } }
+  .views .panel { margin-top: 0; display: flex; flex-direction: column; min-width: 0; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+  .head .meta { font: 12px var(--mono); color: var(--muted); }
+  .scroll { flex: 1; min-height: 260px; max-height: 60vh; overflow-y: auto; }
+  #transcript:empty::before { content: "Il testo esatto, con i tempi, apparirà qui. Premi «Avvia», parla e fai una breve pausa."; color: var(--muted); }
+  .seg { padding: 7px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 52px 1fr; gap: 10px; }
+  .seg:last-child { border-bottom: 0; }
+  .seg time { font: 12px var(--mono); color: var(--muted); padding-top: 3px; }
+  .seg .meta { font: 11px var(--mono); color: var(--muted); }
+  .toolbar { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .pen-controls { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 6px; }
+  #styleDesc { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  #llmStatus { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  #pen { line-height: 1.65; }
+  #pen.empty { color: var(--muted); }
+  #pen h1 { font-size: 19px; margin: 0 0 10px; } #pen h2 { font-size: 15px; margin: 16px 0 6px; } #pen h3 { font-size: 14px; margin: 12px 0 4px; }
+  #pen p { margin: 0 0 12px; } #pen ul { margin: 0 0 12px; padding-left: 22px; } #pen li { margin: 3px 0; }
+  #pen li.task { list-style: none; margin-left: -20px; } #pen li.task::before { content: "☐ "; color: var(--muted); }
+  #pen.busy { opacity: .45; }
+  #penWarn { font-size: 12px; color: var(--warn); margin-top: 6px; }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--err); color: #fff; padding: 10px 16px; border-radius: 8px; max-width: 90vw; display: none; box-shadow: 0 6px 20px rgba(0,0,0,.2); z-index: 9; overflow-wrap: anywhere; }
+  #toast.ok { background: var(--ok); }
+  #fileResult { margin-top: 8px; font-size: 13px; color: var(--muted); }
+  input[type=text] { font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); min-width: 0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .header-right { display: flex; align-items: center; gap: 10px; }
+  #keysBtn { width: 28px; height: 28px; padding: 0; border-radius: 50%; font-weight: 600; font-size: 13px; }
+  .keys-wrap { position: relative; }
+  #keys { position: absolute; right: 0; top: 36px; width: 330px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.15); z-index: 8; font-size: 13px; }
+  #keys[hidden] { display: none; }
+  #keys h3 { font-size: 13px; margin: 0 0 8px; }
+  #keys dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; margin: 0; }
+  #keys dt { white-space: nowrap; } #keys dd { margin: 0; color: var(--muted); }
+  #keys p { margin: 10px 0 0; font-size: 12px; color: var(--muted); }
+  kbd { font: 11px var(--mono); padding: 1px 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--soft); color: var(--ink); }
+  details.panel > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 10px; }
+  details.panel > summary::-webkit-details-marker { display: none; }
+  details.panel > summary::before { content: "▸"; color: var(--muted); font-size: 12px; }
+  details.panel[open] > summary::before { content: "▾"; }
+  details.panel > summary .meta { font-size: 12px; color: var(--muted); }
+  .obs-grid { display: grid; grid-template-columns: 1fr; gap: 10px 14px; margin-top: 12px; }
+  @media (min-width: 760px) { .obs-grid { grid-template-columns: 2fr 1fr; } }
+  .obs-grid label input { width: 100%; }
+  .obs-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  #obsResult { font: 12px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Trascrizione live</h1>
+    <div class="header-right">
+      <span id="engine">connessione al server…</span>
+      <div class="keys-wrap">
+        <button id="keysBtn" type="button" title="Scorciatoie da tastiera (?)" aria-label="Scorciatoie da tastiera" aria-expanded="false" aria-controls="keys">?</button>
+        <div id="keys" role="dialog" aria-label="Scorciatoie da tastiera" hidden>
+          <h3>Scorciatoie da tastiera</h3>
+          <dl>
+            <dt><kbd>Spazio</kbd></dt><dd>avvia / ferma la registrazione</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Invio</kbd></dt><dd>riscrivi nello stile selezionato</dd>
+            <dt><kbd>Alt</kbd> <kbd>1</kbd>–<kbd>4</kbd></dt><dd>stile Fedele · Pulizia · Nota · Punti chiave</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>copia la versione AudioPen</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>copia la trascrizione fedele</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>salva nel vault Obsidian (o scarica il .md se il vault non è impostato)</dd>
+            <dt><kbd>Esc</kbd></dt><dd>esci dal campo di testo / chiudi questo pannello</dd>
+            <dt><kbd>?</kbd></dt><dd>mostra / nascondi questo elenco</dd>
+          </dl>
+          <p>Mentre scrivi in un campo di testo funzionano solo <kbd>Esc</kbd>, <kbd>Ctrl</kbd> <kbd>Invio</kbd> e <kbd>Ctrl</kbd> <kbd>S</kbd>, che non inseriscono caratteri.</p>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <section class="panel">
+    <div class="row">
+      <button id="toggle" class="primary" disabled>Avvia</button>
+      <label>Microfono <select id="mic"><option value="">Predefinito di sistema</option></select></label>
+      <label>Lingua
+        <select id="lang">
+          <option value="auto">Rilevamento automatico</option>
+          <option value="it">Italiano</option><option value="en">English</option>
+          <option value="es">Español</option><option value="fr">Français</option>
+          <option value="de">Deutsch</option><option value="pt">Português</option>
+        </select>
+      </label>
+      <label>Modello Whisper <select id="model" disabled></select></label>
+      <label>Soglia voce <span id="thrval">0.015</span>
+        <input id="thr" type="range" min="0.002" max="0.08" step="0.001" value="0.015">
+      </label>
+      <div class="status"><span class="dot" id="dot"></span><span id="state">fermo</span></div>
+    </div>
+    <div class="meter"><div id="level"></div><div id="thrmark"></div></div>
+    <div class="hint">La barra mostra il volume del microfono; la linea arancione è la soglia: oltre è voce, sotto è pausa.</div>
+    <label class="context">Contesto / Termini tecnici (opzionale)
+      <textarea id="prompt" rows="2" maxlength="800" placeholder="Nomi propri, sigle e termini da scrivere correttamente. Es.: Progetto Alpha, Supabase, Chiara Rossi, riunione di sprint."></textarea>
+    </label>
+    <div class="hint">Viene passato a Whisper come <code>initial_prompt</code>: aiuta a scrivere bene nomi e termini specifici. Lascialo vuoto se non serve.</div>
+  </section>
+
+  <div class="views">
+    <section class="panel">
+      <div class="head"><h2>Trascrizione fedele</h2><span class="meta" id="rawMeta"></span></div>
+      <div class="scroll" id="transcript" aria-live="polite"></div>
+      <div class="toolbar">
+        <button class="small" id="rawCopy">Copia</button>
+        <button class="small" id="rawTxt">Scarica .txt</button>
+        <button class="small" id="rawMd">Scarica .md</button>
+        <button class="small" id="rawClear">Svuota</button>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="head"><h2>Versione AudioPen</h2><span class="meta" id="penMeta"></span></div>
+      <div class="pen-controls">
+        <label>Stile <select id="style"></select></label>
+        <label>Modello LLM <select id="llmModel" disabled><option value="">—</option></select></label>
+        <button id="rewrite" class="primary">Riscrivi</button>
+        <label class="inline"><input type="checkbox" id="auto" checked> automatica a fine registrazione</label>
+      </div>
+      <div id="styleDesc"></div>
+      <div id="llmStatus"><span class="dot" id="llmDot"></span><span id="llmText">verifica LLM locale…</span></div>
+      <div class="scroll empty" id="pen">La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo.</div>
+      <div id="penWarn"></div>
+      <div class="toolbar">
+        <button class="small" id="penCopy">Copia</button>
+        <button class="small" id="penTxt">Scarica .txt</button>
+        <button class="small" id="penMd">Scarica .md</button>
+      </div>
+    </section>
+  </div>
+
+  <details class="panel" id="obsPanel" open>
+    <summary><h2>Obsidian</h2><span class="meta">salva la nota con proprietà YAML e trascrizione originale ripiegata · <kbd>Ctrl</kbd> <kbd>S</kbd></span></summary>
+    <div class="obs-grid">
+      <label>Percorso Vault Obsidian
+        <input id="obsVault" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Users\nome\Documents\MioVault">
+      </label>
+      <label>Sottocartella (vuota = radice del vault)
+        <input id="obsSub" type="text" spellcheck="false" autocomplete="off" placeholder="Inbox/Voice Notes">
+      </label>
+      <label>Titolo nota (opzionale)
+        <input id="obsTitle" type="text" autocomplete="off" placeholder="Se vuoto: titolo della versione AudioPen o prime parole del testo">
+      </label>
+      <label>Tag (separati da virgole)
+        <input id="obsTags" type="text" list="obsTagList" spellcheck="false" autocomplete="off" placeholder="voice-note, inbox">
+        <datalist id="obsTagList"></datalist>
+      </label>
+    </div>
+    <div class="obs-actions">
+      <button id="obsSave" class="primary">Salva nel Vault</button>
+      <button id="obsDownload">Scarica .md Obsidian</button>
+      <span id="obsResult"></span>
+    </div>
+    <div class="hint">La nota contiene la versione AudioPen dello stile selezionato (se generata, altrimenti la trascrizione fedele) e, in un callout ripiegato, la trascrizione originale con i tempi. Se esiste già un file con lo stesso nome ne crea uno nuovo con suffisso -2, -3…</div>
+  </details>
+
+  <section class="panel">
+    <div class="row" style="align-items:center">
+      <h2 style="margin-right:8px">Trascrivi un file audio</h2>
+      <input id="file" type="file" accept="audio/*,video/*">
+      <button id="sendFile" disabled>Trascrivi file</button>
+    </div>
+    <div id="fileResult">Il testo del file viene aggiunto alla trascrizione fedele, così puoi riscriverlo come una registrazione.</div>
+  </section>
+</main>
+<div id="toast" role="alert"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const TARGET_RATE = 16000;
+const METER_MAX = 0.1;  // RMS che corrisponde alla barra piena
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("fw." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("fw." + k, JSON.stringify(v)); } catch {} },
+};
+
+// Processore audio: media e sottocampionamento a 16 kHz, invio a blocchi da 100 ms.
+const WORKLET_SRC = `
+class Capture extends AudioWorkletProcessor {
+  constructor() { super(); this.ratio = sampleRate / ${TARGET_RATE}; this.t = 0; this.acc = 0; this.n = 0;
+                  this.buf = new Float32Array(${TARGET_RATE / 10}); this.len = 0; }
+  process(inputs) {
+    const x = inputs[0] && inputs[0][0];
+    if (!x) return true;
+    for (let i = 0; i < x.length; i++) {
+      this.acc += x[i]; this.n++; this.t += 1;
+      if (this.t >= this.ratio) {
+        this.t -= this.ratio;
+        this.buf[this.len++] = this.acc / this.n; this.acc = 0; this.n = 0;
+        if (this.len === this.buf.length) {
+          let s = 0; for (let k = 0; k < this.len; k++) s += this.buf[k] * this.buf[k];
+          const out = this.buf; this.buf = new Float32Array(out.length); this.len = 0;
+          this.port.postMessage({ samples: out, rms: Math.sqrt(s / out.length) }, [out.buffer]);
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("capture", Capture);`;
+
+let ws = null, ctx = null, stream = null, node = null, recording = false, sessionOffset = 0, sessionNew = 0;
+let toastTimer = null, rewriteCtl = null;
+// Trascrizione grezza salvata: [{offset, text, meta}] — la base di ogni riscrittura.
+const lines = store.get("lines", []);
+// Versioni AudioPen per stile, valide solo per la trascrizione da cui sono state generate.
+let pens = store.get("pens", {});
+
+// ---------------- utilità ----------------
+function toast(msg, kind = "error") {
+  (kind === "ok" ? console.log : console.error)(msg);
+  const t = $("toast"); t.textContent = msg; t.className = kind === "ok" ? "ok" : ""; t.style.display = "block";
+  t.setAttribute("role", kind === "ok" ? "status" : "alert");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.style.display = "none"), kind === "ok" ? 4000 : 8000);
+}
+function setState(state, label) { $("dot").className = "dot " + state; $("state").textContent = label; }
+function fmt(sec) {
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
+}
+function stamp() { return new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-"); }
+function download(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function copy(text, btn, confirmMsg) {
+  if (!text) { toast("Niente da copiare."); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+    btn.textContent = "Copiato";
+    clearTimeout(btn._copyTimer); btn._copyTimer = setTimeout(() => (btn.textContent = btn.dataset.label), 1500);
+    if (confirmMsg) toast(confirmMsg, "ok");
+  }
+  catch (e) { toast("Copia non riuscita: " + e.message); }
+}
+async function api(path, opts = {}) {
+  const r = await fetch(path, opts);
+  let j = null; try { j = await r.json(); } catch {}
+  if (!r.ok) throw new Error((j && j.detail) || `HTTP ${r.status}`);
+  return j;
+}
+
+// ---------------- trascrizione fedele ----------------
+function rawText() { return lines.map(l => l.text).join(" ").trim(); }
+function sourceKey() { const t = rawText(); let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return t.length + ":" + h; }
+function renderLine(l) {
+  const row = document.createElement("div"); row.className = "seg";
+  const tm = document.createElement("time"); tm.textContent = fmt(l.offset);
+  const body = document.createElement("div");
+  const p = document.createElement("div"); p.textContent = l.text;
+  const m = document.createElement("div"); m.className = "meta"; m.textContent = l.meta || "";
+  body.append(p, m); row.append(tm, body); $("transcript").append(row);
+}
+function updateRawMeta() {
+  const words = rawText().split(/\s+/).filter(Boolean).length;
+  $("rawMeta").textContent = lines.length ? `${lines.length} segmenti · ${words} parole` : "";
+}
+function rawWithTimestamps() { return lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n"); }
+// extra: { lang, end } — lingua rilevata e fine del segmento in secondi, usati nei metadati della nota Obsidian.
+function addLine(text, offset, meta, extra = {}) {
+  const l = { offset, text, meta, ...extra }; lines.push(l); store.set("lines", lines);
+  renderLine(l); updateRawMeta(); refreshPen();
+  $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+function lastOffset() { return lines.length ? lines[lines.length - 1].offset + 1 : 0; }
+
+// ---------------- versione AudioPen ----------------
+function renderMarkdown(md, el) {
+  // Markdown minimo (titoli, elenchi, caselle, paragrafi) costruito con textContent: nessun HTML eseguito.
+  el.innerHTML = "";
+  let ul = null, para = [];
+  const flushPara = () => { if (para.length) { const p = document.createElement("p"); p.textContent = para.join(" "); el.append(p); para = []; } };
+  const inline = (s) => s.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1");
+  for (const raw of md.split(/\r?\n/)) {
+    const line = raw.trim();
+    let m;
+    if (!line) { flushPara(); ul = null; continue; }
+    if ((m = line.match(/^(#{1,3})\s+(.*)$/))) {
+      flushPara(); ul = null;
+      const h = document.createElement("h" + m[1].length); h.textContent = inline(m[2]); el.append(h);
+    } else if ((m = line.match(/^(?:[-*•]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$/))) {
+      flushPara();
+      if (!ul) { ul = document.createElement("ul"); el.append(ul); }
+      const li = document.createElement("li"); li.textContent = inline(m[2]);
+      if (m[1]) li.className = "task";
+      ul.append(li);
+    } else { ul = null; para.push(inline(line)); }
+  }
+  flushPara();
+}
+function currentPen() {
+  const p = pens[$("style").value];
+  return p && p.source === sourceKey() ? p : null;
+}
+function refreshPen() {
+  const p = currentPen(), el = $("pen");
+  $("penWarn").textContent = p && p.warning ? p.warning : "";
+  if (p) {
+    el.classList.remove("empty"); renderMarkdown(p.text, el);
+    $("penMeta").textContent = `${p.model} · ${p.seconds}s`;
+  } else {
+    el.classList.add("empty"); $("penMeta").textContent = "";
+    const stale = pens[$("style").value];
+    el.textContent = !lines.length
+      ? "La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo."
+      : stale ? "La trascrizione è cambiata: premi «Riscrivi» per aggiornare questa versione."
+              : "Premi «Riscrivi» per generare questa versione dalla trascrizione fedele.";
+  }
+  $("styleDesc").textContent = (styles.find(s => s.id === $("style").value) || {}).description || "";
+}
+let styles = [];
+// Lo stile Fedele è deterministico lato server: funziona anche senza LLM.
+const styleUsesLlm = () => (styles.find(s => s.id === $("style").value) || {}).uses_llm !== false;
+const canRewrite = () => llmOk || !styleUsesLlm();
+async function loadStyles() {
+  try {
+    styles = await api("/api/styles");
+    $("style").innerHTML = "";
+    for (const s of styles) { const o = document.createElement("option"); o.value = s.id; o.textContent = s.label; $("style").append(o); }
+    const saved = store.get("style", "pulizia");
+    $("style").value = styles.some(s => s.id === saved) ? saved : styles[0].id;
+    refreshPen();
+  } catch (e) { toast("Impossibile caricare gli stili: " + e.message); }
+}
+let llmOk = false, llmAvailable = false;
+async function checkLlm() {
+  try {
+    const s = await api("/api/llm/status");
+    // Selettore: modelli installati sul server LLM; predefinito = LLM_MODEL del server.
+    const sel = $("llmModel"), wanted = sel.value || store.get("llmModel", s.model);
+    const names = s.models.length ? [...s.models] : [s.model];
+    if (!names.includes(s.model)) names.unshift(s.model);
+    sel.innerHTML = "";
+    for (const n of names) { const o = document.createElement("option"); o.value = n; o.textContent = n + (n === s.model ? " (predefinito)" : ""); sel.append(o); }
+    sel.value = names.includes(wanted) ? wanted : s.model;
+    llmAvailable = s.available;
+    sel.disabled = !s.available || !styleUsesLlm();
+    const chosenOk = s.available && s.models.some(m => m === sel.value || m === sel.value + ":latest");
+    llmOk = chosenOk;
+    $("llmDot").className = "dot " + (llmOk ? "ok" : s.available ? "warn" : "error");
+    $("llmText").textContent = llmOk ? `LLM locale pronto su ${s.base_url}`
+      : s.available ? `Il modello '${sel.value}' non è installato. Scaricalo con: ollama pull ${sel.value}` : s.message;
+  } catch (e) {
+    llmOk = false; $("llmDot").className = "dot error"; $("llmText").textContent = "Stato LLM non disponibile: " + e.message;
+  }
+}
+async function rewrite() {
+  const text = rawText();
+  if (!text) { toast("Non c'è ancora una trascrizione da riscrivere."); return; }
+  const style = $("style").value, source = sourceKey();
+  if (rewriteCtl) rewriteCtl.abort();
+  const ctl = rewriteCtl = new AbortController();
+  $("rewrite").disabled = true; $("rewrite").textContent = "Riscrittura…"; $("pen").classList.add("busy");
+  try {
+    const r = await api("/api/rewrite", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, style, model: $("llmModel").value || undefined }), signal: ctl.signal,
+    });
+    pens[style] = { text: r.text, model: r.model, seconds: r.processing_seconds, warning: r.warning, source };
+    store.set("pens", pens);
+    if ($("style").value === style) refreshPen();
+  } catch (e) {
+    if (e.name !== "AbortError") { toast("Riscrittura non riuscita: " + e.message); checkLlm(); }
+  } finally {
+    if (rewriteCtl === ctl) { rewriteCtl = null; $("rewrite").disabled = false; $("rewrite").textContent = "Riscrivi"; $("pen").classList.remove("busy"); }
+  }
+}
+
+// ---------------- server e modello ----------------
+async function loadHealth() {
+  try {
+    const h = await api("/health");
+    $("engine").textContent = `whisper ${h.model} · ${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+    const savedLang = store.get("lang", h.default_language);
+    $("lang").value = [...$("lang").options].some(o => o.value === savedLang) ? savedLang : "auto";
+    $("thr").value = store.get("thr", h.rms_threshold); updateThresholdMark();
+    $("toggle").disabled = false;
+    loadModels();
+  } catch (e) {
+    $("engine").textContent = "server non raggiungibile";
+    toast("Server non raggiungibile: avvia «python app.py» e ricarica la pagina. (" + e.message + ")");
+    setTimeout(loadHealth, 3000);
+  }
+}
+async function loadModels() {
+  try {
+    const m = await api("/api/models");
+    const sel = $("model"); sel.innerHTML = "";
+    for (const name of m.available) { const o = document.createElement("option"); o.value = o.textContent = name; sel.append(o); }
+    sel.value = m.current; sel.dataset.current = m.current; sel.disabled = false;
+  } catch (e) { toast("Impossibile leggere i modelli: " + e.message); }
+}
+async function switchModel() {
+  const sel = $("model"), name = sel.value;
+  if (recording) { toast("Ferma la registrazione prima di cambiare modello."); sel.value = sel.dataset.current; return; }
+  sel.disabled = true; $("toggle").disabled = true; $("sendFile").disabled = true;
+  $("engine").textContent = `caricamento ${name}… (il primo download può richiedere alcuni minuti)`;
+  try {
+    const r = await api("/api/model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: name }) });
+    sel.dataset.current = r.current;
+  } catch (e) { toast("Cambio modello non riuscito: " + e.message); sel.value = sel.dataset.current; }
+  finally { sel.disabled = false; $("sendFile").disabled = !$("file").files.length; loadHealth(); }
+}
+
+// ---------------- microfono e streaming ----------------
+function updateThresholdMark() {
+  const v = parseFloat($("thr").value);
+  $("thrval").textContent = v.toFixed(3);
+  $("thrmark").style.left = Math.min(100, (v / METER_MAX) * 100) + "%";
+}
+async function listMics() {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
+  const sel = $("mic"), current = sel.value;
+  sel.innerHTML = '<option value="">Predefinito di sistema</option>';
+  devices.forEach((d, i) => {
+    if (d.deviceId === "default" || d.deviceId === "communications") return;
+    const o = document.createElement("option");
+    o.value = d.deviceId; o.textContent = d.label || `Microfono ${i + 1}`; sel.append(o);
+  });
+  sel.value = current;
+}
+function micError(e) {
+  switch (e.name) {
+    case "NotFoundError": case "OverconstrainedError": return "Nessun microfono trovato: collegane uno o scegli un altro dispositivo.";
+    case "NotAllowedError": case "SecurityError": return "Permesso al microfono negato: consentilo dall'icona nella barra degli indirizzi e riprova.";
+    case "NotReadableError": return "Il microfono è occupato da un'altra applicazione o non risponde.";
+    default: return "Errore microfono: " + (e.message || e.name);
+  }
+}
+function sendConfig() {
+  store.set("lang", $("lang").value); store.set("thr", parseFloat($("thr").value)); store.set("prompt", $("prompt").value);
+  if (ws && ws.readyState === WebSocket.OPEN)
+    ws.send(JSON.stringify({ type: "config", language: $("lang").value, rms_threshold: parseFloat($("thr").value), initial_prompt: $("prompt").value }));
+}
+async function start() {
+  if (!navigator.mediaDevices?.getUserMedia) { toast("Il browser non supporta l'accesso al microfono (serve http://localhost o https)."); return; }
+  $("toggle").disabled = true;
+  try {
+    const deviceId = $("mic").value;
+    // Niente soppressione del rumore del browser: taglia consonanti e sillabe deboli e peggiora la fedeltà.
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1,
+               echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
+  } catch (e) { toast(micError(e)); $("toggle").disabled = false; return; }
+  listMics();
+
+  try {
+    ctx = new AudioContext();
+    const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
+    await ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+    const src = ctx.createMediaStreamSource(stream);
+    node = new AudioWorkletNode(ctx, "capture");
+    const mute = ctx.createGain(); mute.gain.value = 0;  // tiene attivo il grafo senza riprodurre audio
+    src.connect(node).connect(mute).connect(ctx.destination);
+  } catch (e) { toast("Impossibile avviare l'elaborazione audio: " + e.message); cleanup(); return; }
+
+  sessionOffset = lastOffset(); sessionNew = 0;
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    sendConfig();
+    recording = true;
+    $("toggle").textContent = "Ferma"; $("toggle").classList.add("recording"); $("toggle").disabled = false;
+    setState("listening", "in ascolto");
+  };
+  ws.onmessage = (ev) => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    if (m.type === "segment") {
+      sessionNew++;
+      addLine(m.text, sessionOffset + m.offset, `${m.language} · ${m.audio_seconds}s audio · ${m.processing_seconds}s`,
+              { lang: m.language, end: sessionOffset + m.offset + m.audio_seconds });
+    } else if (m.type === "status") {
+      if (recording) setState(m.state, m.state === "transcribing" ? "trascrizione…" : "in ascolto");
+    } else if (m.type === "error") {
+      toast(m.message);
+    } else if (m.type === "flushed") {
+      ws.close(1000);
+      if (sessionNew && $("auto").checked && canRewrite()) rewrite();
+    }
+  };
+  ws.onerror = () => toast("Errore di connessione WebSocket con il server.");
+  ws.onclose = (ev) => {
+    if (recording && ev.code !== 1000) toast(`Connessione chiusa dal server (codice ${ev.code}).`);
+    cleanup();
+  };
+  node.port.onmessage = ({ data }) => {
+    $("level").style.width = Math.min(100, (data.rms / METER_MAX) * 100) + "%";
+    $("level").style.background = data.rms >= parseFloat($("thr").value) ? "var(--ok)" : "var(--muted)";
+    if (ws && ws.readyState === WebSocket.OPEN && recording) ws.send(data.samples.buffer);
+  };
+}
+function stop() {
+  recording = false;
+  $("toggle").disabled = true;
+  setState("transcribing", "ultimo segmento…");
+  stopAudio();
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "flush" }));  // il server trascrive l'ultimo pezzo e risponde "flushed"
+    setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000); }, 30000);
+  } else cleanup();
+}
+function stopAudio() {
+  if (node) { node.port.onmessage = null; node.disconnect(); node = null; }
+  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+  $("level").style.width = "0";
+}
+function cleanup() {
+  recording = false;
+  stopAudio();
+  ws = null;
+  $("toggle").textContent = "Avvia"; $("toggle").classList.remove("recording"); $("toggle").disabled = false;
+  setState("", "fermo");
+}
+
+// ---------------- eventi ----------------
+function toggleRecording() {
+  if ($("toggle").disabled) { toast(recording ? "Attendi la fine dell'ultimo segmento." : "Server o microfono non ancora pronti."); return; }
+  recording ? stop() : start();
+}
+function selectStyle(id) {
+  $("style").value = id;
+  store.set("style", id); $("llmModel").disabled = !styleUsesLlm() || !llmAvailable; refreshPen();
+}
+$("toggle").onclick = toggleRecording;
+$("thr").oninput = updateThresholdMark;
+$("thr").onchange = sendConfig;
+$("lang").onchange = sendConfig;
+$("prompt").onchange = sendConfig;
+$("model").onchange = switchModel;
+$("style").onchange = () => selectStyle($("style").value);
+$("llmModel").onchange = () => { store.set("llmModel", $("llmModel").value); checkLlm(); };
+$("auto").onchange = () => store.set("auto", $("auto").checked);
+$("rewrite").onclick = rewrite;
+
+$("rawCopy").onclick = (e) => copy(rawText(), e.target);
+$("rawTxt").onclick = () => lines.length ? download(`trascrizione-${stamp()}.txt`, lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n") + "\n", "text/plain") : toast("Trascrizione vuota.");
+$("rawMd").onclick = () => lines.length ? download(`trascrizione-${stamp()}.md`, "# Trascrizione fedele\n\n" + lines.map(l => `- **${fmt(l.offset)}** ${l.text}`).join("\n") + "\n", "text/markdown") : toast("Trascrizione vuota.");
+$("rawClear").onclick = () => {
+  if (recording) { toast("Ferma la registrazione prima di svuotare."); return; }
+  lines.length = 0; pens = {}; store.set("lines", lines); store.set("pens", pens);
+  $("transcript").innerHTML = ""; updateRawMeta(); refreshPen();
+};
+const penText = () => (currentPen() || {}).text || "";
+$("penCopy").onclick = (e) => copy(penText(), e.target);
+$("penTxt").onclick = () => penText() ? download(`audiopen-${$("style").value}-${stamp()}.txt`,
+  penText().replace(/^#{1,3}\s+/gm, "").replace(/^(\s*)[-*]\s+\[[ xX]\]\s+/gm, "$1- ").replace(/\*\*(.+?)\*\*/g, "$1") + "\n", "text/plain") : toast("Nessuna versione AudioPen da scaricare.");
+$("penMd").onclick = () => penText() ? download(`audiopen-${$("style").value}-${stamp()}.md`, penText() + "\n", "text/markdown") : toast("Nessuna versione AudioPen da scaricare.");
+
+$("file").onchange = () => ($("sendFile").disabled = !$("file").files.length);
+$("sendFile").onclick = async () => {
+  const f = $("file").files[0]; if (!f) return;
+  $("sendFile").disabled = true; $("fileResult").textContent = `Trascrizione di «${f.name}» in corso…`;
+  try {
+    const q = new URLSearchParams({ language: $("lang").value });
+    if ($("prompt").value.trim()) q.set("initial_prompt", $("prompt").value.trim());
+    const j = await api(`/api/transcribe?${q}`, { method: "POST", body: f });
+    const base = lastOffset();
+    for (const s of j.segments) addLine(s.text, base + s.start, `${f.name} · ${j.language}`, { lang: j.language, end: base + s.end });
+    $("fileResult").textContent = j.segments.length
+      ? `«${f.name}»: ${j.audio_seconds}s di audio trascritti in ${j.processing_seconds}s e aggiunti alla trascrizione.`
+      : `«${f.name}»: nessun parlato rilevato.`;
+    if (j.segments.length && $("auto").checked && canRewrite()) rewrite();
+  } catch (e) { $("fileResult").textContent = ""; toast("Trascrizione del file non riuscita: " + e.message); }
+  finally { $("sendFile").disabled = false; }
+};
+navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
+
+// ---------------- Obsidian ----------------
+function persistObsidian() {
+  store.set("obsVault", $("obsVault").value.trim());
+  store.set("obsSub", $("obsSub").value.trim());
+  store.set("obsTags", $("obsTags").value.trim());
+}
+function rememberTags() {
+  const tags = $("obsTags").value.trim();
+  if (!tags) return;
+  const hist = [tags, ...store.get("obsTagHistory", []).filter(t => t !== tags)].slice(0, 12);
+  store.set("obsTagHistory", hist); renderTagHistory();
+}
+function renderTagHistory() {
+  const list = $("obsTagList"); list.innerHTML = "";
+  for (const t of ["voice-note", ...store.get("obsTagHistory", [])].filter((t, i, a) => a.indexOf(t) === i)) {
+    const o = document.createElement("option"); o.value = t; list.append(o);
+  }
+}
+function notePayload() {
+  const pen = currentPen();
+  const langs = lines.map(l => l.lang).filter(Boolean);
+  const lang = langs.length ? langs[langs.length - 1] : ($("lang").value === "auto" ? "" : $("lang").value);
+  const ends = lines.map(l => (typeof l.end === "number" ? l.end : l.offset));
+  return {
+    title: $("obsTitle").value.trim(),
+    tags: $("obsTags").value,
+    style: pen ? $("style").value : "",  // senza versione AudioPen il corpo è la trascrizione fedele
+    language: lang,
+    model: $("model").dataset.current || "",
+    llm_model: pen && styleUsesLlm() ? pen.model : "",
+    duration_seconds: lines.length ? Math.round(Math.max(...ends) * 10) / 10 : null,
+    rewritten_text: pen ? pen.text : "",
+    raw_text: rawWithTimestamps(),
+  };
+}
+function hasNote() {
+  if (lines.length || currentPen()) return true;
+  toast("Niente da salvare: registra o trascrivi prima qualcosa.");
+  return false;
+}
+async function withBusy(btn, label, fn) {
+  if (btn.disabled) return;
+  const o = btn.textContent; btn.disabled = true; btn.textContent = label;
+  try { await fn(); } finally { btn.disabled = false; btn.textContent = o; }
+}
+async function obsidianSave() {
+  if (!hasNote()) return;
+  const vault = $("obsVault").value.trim();
+  if (!vault) {
+    $("obsPanel").open = true; $("obsVault").focus();
+    toast("Indica il percorso del vault Obsidian, oppure usa «Scarica .md Obsidian».");
+    return;
+  }
+  persistObsidian();
+  await withBusy($("obsSave"), "Salvataggio…", async () => {
+    try {
+      const r = await api("/api/obsidian/save", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...notePayload(), vault_path: vault, subfolder: $("obsSub").value.trim() }),
+      });
+      rememberTags();
+      $("obsResult").textContent = "Salvata: " + r.path;
+      toast("Nota salvata nel vault: " + r.relative_path, "ok");
+    } catch (e) { toast("Salvataggio nel vault non riuscito: " + e.message); }
+  });
+}
+async function obsidianDownload() {
+  if (!hasNote()) return;
+  persistObsidian();
+  await withBusy($("obsDownload"), "Preparazione…", async () => {
+    try {
+      // Stesso generatore del salvataggio nel vault: il file scaricato è identico.
+      const r = await api("/api/obsidian/markdown", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(notePayload()),
+      });
+      download(r.filename, r.markdown, "text/markdown");
+      rememberTags();
+      $("obsResult").textContent = "Scaricata: " + r.filename;
+    } catch (e) { toast("Creazione del Markdown non riuscita: " + e.message); }
+  });
+}
+async function loadObsidianConfig() {
+  let cfg = { vault_path: "", subfolder: "Inbox/Voice Notes" };
+  try { cfg = await api("/api/obsidian/config"); } catch (e) { console.warn("Config Obsidian non disponibile:", e.message); }
+  $("obsSub").placeholder = cfg.subfolder || "radice del vault";
+  if (cfg.vault_path) $("obsVault").placeholder = cfg.vault_path;
+  // Ciò che l'utente ha salvato nel browser vince sui valori predefiniti del server.
+  $("obsVault").value = store.get("obsVault", null) ?? cfg.vault_path ?? "";
+  $("obsSub").value = store.get("obsSub", null) ?? cfg.subfolder ?? "";
+}
+$("obsSave").onclick = obsidianSave;
+$("obsDownload").onclick = obsidianDownload;
+for (const id of ["obsVault", "obsSub", "obsTags"]) $(id).addEventListener("change", persistObsidian);
+$("obsPanel").addEventListener("toggle", () => store.set("obsOpen", $("obsPanel").open));
+
+// ---------------- scorciatoie da tastiera ----------------
+const STYLE_KEYS = ["fedele", "pulizia", "nota", "punti"];
+const NON_TEXT_INPUTS = ["button", "checkbox", "radio", "range", "submit", "reset", "file", "color", "image"];
+function isTextField(el) {
+  if (!el || !el.tagName) return false;
+  if (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  return el.tagName === "INPUT" && !NON_TEXT_INPUTS.includes(el.type);
+}
+function setKeysOpen(open) {
+  $("keys").hidden = !open; $("keysBtn").setAttribute("aria-expanded", String(open));
+}
+$("keysBtn").onclick = (e) => { e.stopPropagation(); setKeysOpen($("keys").hidden); };
+document.addEventListener("click", (e) => { if (!$("keys").hidden && !e.target.closest(".keys-wrap")) setKeysOpen(false); });
+
+let spaceHandled = false;
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.defaultPrevented) return;
+  const typing = isTextField(e.target);
+  const ctrl = e.ctrlKey || e.metaKey;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+
+  if (e.key === "Escape") {
+    if (!$("keys").hidden) { e.preventDefault(); setKeysOpen(false); $("keysBtn").focus(); }
+    else if (typing) e.target.blur();
+    return;
+  }
+  // Ctrl+Invio e Ctrl+S non inseriscono testo: valgono anche dentro i campi.
+  if (ctrl && !e.altKey && !e.shiftKey && e.key === "Enter") {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (!rawText()) toast("Non c'è ancora una trascrizione da riscrivere.");
+    else if (!canRewrite()) toast("LLM locale non pronto: avvia Ollama o scegli lo stile Fedele (Alt+1).");
+    else rewrite();
+    return;
+  }
+  if (ctrl && !e.altKey && !e.shiftKey && (key === "s" || e.code === "KeyS")) {
+    e.preventDefault();  // blocca «Salva pagina» del browser
+    if (!e.repeat) ($("obsVault").value.trim() ? obsidianSave() : obsidianDownload());
+    return;
+  }
+  if (typing) return;
+
+  if (ctrl && e.shiftKey && !e.altKey && e.code === "KeyC") {
+    e.preventDefault();
+    if (!e.repeat) copy(penText(), $("penCopy"), "Copiato: versione AudioPen");
+    return;
+  }
+  if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === "KeyC") {
+    e.preventDefault();
+    if (!e.repeat) copy(rawText(), $("rawCopy"), "Copiato: trascrizione fedele");
+    return;
+  }
+  if (e.altKey && !ctrl && !e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
+    e.preventDefault();
+    const id = STYLE_KEYS[Number(e.code.slice(5)) - 1];
+    if (styles.some(s => s.id === id)) selectStyle(id);
+    return;
+  }
+  if (key === " " && !ctrl && !e.altKey && !e.shiftKey) {
+    e.preventDefault();  // niente scorrimento pagina né clic sul pulsante a fuoco
+    spaceHandled = true;
+    if (!e.repeat) toggleRecording();
+    return;
+  }
+  if (key === "?" && !ctrl && !e.altKey) { e.preventDefault(); setKeysOpen($("keys").hidden); }
+});
+// Su un pulsante o una casella a fuoco lo Spazio "clicca" al rilascio: lo si annulla se l'ha già gestito la scorciatoia.
+document.addEventListener("keyup", (e) => { if (e.key === " " && spaceHandled) { e.preventDefault(); spaceHandled = false; } });
+
+// ---------------- avvio ----------------
+$("prompt").value = store.get("prompt", "");
+$("auto").checked = store.get("auto", true);
+$("obsTags").value = store.get("obsTags", "voice-note");
+$("obsPanel").open = store.get("obsOpen", true);
+renderTagHistory();
+loadObsidianConfig();
+lines.forEach(renderLine); updateRawMeta();
+updateThresholdMark();
+listMics();
+loadHealth();
+loadStyles();
+checkLlm();
+setInterval(checkLlm, 30000);
+</script>
+</body>
+</html>

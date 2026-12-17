@@ -1,0 +1,15 @@
+# Server (app.py)
+faster-whisper>=1.1.0
+fastapi>=0.110
+uvicorn[standard]>=0.29
+numpy>=1.24
+av>=11
+
+# End-to-end tests (verify.py)
+websockets>=15.0
+pyyaml>=6.0
+
+# Optional, NVIDIA GPU only, if CUDA DLLs (cublas64_12.dll / cudnn) are missing:
+#   pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+# Optional, examples/mic_cli.py only:
+#   pip install sounddevice
