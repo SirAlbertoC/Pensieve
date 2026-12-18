@@ -193,14 +193,13 @@
   .head-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .head-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .scroll { flex: 1; min-height: 260px; max-height: 60vh; overflow-y: auto; }
-  #transcript:empty::before { content: "The exact text, with timestamps, will appear here. Press “● REC”, speak, then pause briefly."; color: var(--muted); font: 14px/1.5 var(--sans); }
+  #transcript:empty::before { content: "Press “● REC” and speak: the words run down the tape. The exact text, with timestamps, appears here when you stop."; color: var(--muted); font: 14px/1.5 var(--sans); }
   /* Colonna dei tempi: larghezza fissa in caratteri monospazio, regge anche «100:00» e oltre. */
   .seg { padding: 9px 0; border-bottom: var(--bw) solid var(--line); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: baseline;
          animation: seg-in var(--t-slow) var(--ease); }
   .seg:last-child { border-bottom: 0; }
   .seg time { font: 12px var(--mono); color: var(--muted); min-width: 7ch; text-align: right; font-variant-numeric: tabular-nums; }
   .seg .txt { font: 17px/1.6 var(--serif); }
-  .seg.partial .txt { color: var(--muted); font-style: italic; }
   .seg .meta { font: 11px/1.5 var(--mono); color: var(--muted); display: none; margin-top: 2px; }
   .seg:hover .meta, .seg:focus-within .meta, #transcript.show-meta .seg .meta { display: block; }
   @keyframes seg-in { from { opacity: 0; transform: translateY(3px); } }
@@ -378,16 +377,46 @@
   .side .obs-grid { grid-template-columns: 1fr; }
   .side .log .ln { grid-template-columns: 5.6em 3.4em minmax(0, 1fr); gap: 8px; padding: 0 10px; }
 
-  /* ---- Frasi sul nastro: escono dalla bobina, scendono col nastro e confluiscono nella trascrizione fedele ----
-     Strato fisso sopra la pagina, senza eventi del puntatore; ogni breve frase è un'etichetta mono come un cartellino
-     incollato sul nastro. Il testo vero è già nel DOM: qui si anima solo una copia decorativa. */
-  #tapeFlow { position: fixed; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; contain: strict; }
+  /* ---- Frasi sul nastro: escono dalla bobina superiore, scendono col nastro e si dissolvono in quella inferiore ----
+     Strato dentro la sidebar, senza eventi del puntatore e con contain: strict. La maschera verticale è piena fino
+     al bordo della bobina inferiore (15 righe) e trasparente 3 righe prima del fondo: è lei a dissolvere le frasi. */
+  #tapeFlow, #reelLive { position: absolute; left: 0; pointer-events: none; overflow: hidden; contain: strict; }
+  #tapeFlow { top: 0; right: 0; bottom: 0; z-index: 2;
+              --fade: linear-gradient(to bottom, #000 calc(100% - 14 * var(--reel-lh) * 1em), transparent calc(100% - 4 * var(--reel-lh) * 1em));
+              -webkit-mask-image: var(--fade); mask-image: var(--fade); }
   .tape-word { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform, opacity;
+               overflow: hidden; text-overflow: ellipsis;
                font: 600 11px/1.35 var(--mono); letter-spacing: .02em; padding: 0 4px; border-radius: 2px;
                background: var(--display-bg); color: var(--display-on); border: 1px solid var(--edge); }
-  .seg .txt { transition: color var(--t-slow) var(--ease); }
-  /* Il testo vero è leggibile da subito: mentre i cartellini atterrano si accende solo l'ora del segmento. */
-  .seg.tape-in time { color: var(--rec); }
+  /* Anteprima del segmento in corso (e, con movimento ridotto, ultima frase): ferma in fondo alla bobina inferiore. */
+  #reelLive { bottom: 0; z-index: 1; width: calc(27 * 1ch); height: calc(4 * var(--reel-lh) * 1em); min-height: 34px;
+              display: flex; align-items: center; justify-content: center; text-align: center;
+              opacity: 0; transition: opacity var(--t-slow) var(--ease); }
+  #reelLive.on { opacity: 1; }
+  #reelLive span { font: 600 11px/1.4 var(--mono); padding: 0 4px; border-radius: 2px; overflow-wrap: anywhere;
+                   background: var(--display-bg); color: var(--display-on); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+
+  /* ---- Durante la registrazione la colonna non mostra il testo: resta in un cassetto chiuso ---- */
+  #rawDrawer { display: none; text-align: left; font-size: 13px; color: var(--muted); }
+  body.capturing #rawDrawer { display: block; }
+  #rawDrawer::before { content: "▸"; display: inline-block; margin-right: 8px; transition: transform var(--t) var(--ease); }
+  #rawDrawer[aria-expanded=true]::before { transform: rotate(90deg); }
+  body.capturing:not(.raw-open) #transcript, body.capturing:not(.raw-open) #editBar { display: none; }
+  body.capturing:not(.raw-open) #rawDrawer { margin-bottom: auto; }
+
+  /* ---- Correzione delle parole: in modalità modifica ogni parola è un tasto selezionabile ---- */
+  #editWords { flex: none; white-space: nowrap; }
+  /* i dettagli al passaggio del mouse sposterebbero le parole sotto il puntatore */
+  #transcript.editing:not(.show-meta) .seg .meta { display: none; }
+  #editWords[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+  .wd { font: inherit; display: inline; padding: 0 3px; margin: 0 -1px; border: 1px solid transparent; border-bottom-color: var(--line); border-radius: 3px;
+        background: none; text-align: inherit; user-select: none; -webkit-user-select: none; }
+  .wd:active:not(:disabled) { transform: none; }
+  .wd[aria-pressed=true], .wd[aria-pressed=true]:hover:not(:disabled) { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  #editBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding: 8px 10px; background: var(--soft); border-radius: var(--radius); }
+  #editBar[hidden] { display: none; }
+  #editMsg { flex: 1 1 100%; font-size: 12px; color: var(--muted); }
+  #editInput { flex: 1 1 140px; padding: 4px 8px; }
 
   /* ---- Sidebar delle bobine: colonna verticale a sinistra, a tutta altezza dell'area di lavoro ----
      Due bobine ASCII/box-drawing collegate dal nastro. I frame li scrive lo script (solo testo, in <pre> a misura
@@ -398,6 +427,7 @@
            font: var(--reel-fs)/var(--reel-lh) var(--mono); overflow: hidden;
            transition: color var(--t-slow) var(--ease), border-color var(--t-slow) var(--ease); }
   .reel-stack { position: sticky; top: 16px; display: flex; flex-direction: column;
+                isolation: isolate;
                 width: calc(var(--reel-cols) * 1ch); height: min(calc(100vh - 32px), 100%); min-height: calc(38 * var(--reel-lh) * 1em); }
   .reel-cap { flex: none; display: flex; justify-content: space-between; margin: 0 0 8px; padding-bottom: 6px;
               border-bottom: var(--bw) solid var(--line); font: 600 10.5px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
@@ -475,7 +505,7 @@
     #logPanel[open] { max-height: 56dvh; }
     /* Sidebar: niente sticky né altezza minima in righe — segue la riga della griglia. */
     .reels { margin-top: 0; min-height: 0; --reel-fs: min(13px, 1.5dvh); }
-    .reel-stack { position: static; height: 100%; min-height: 0; }
+    .reel-stack { position: relative; top: 0; height: 100%; min-height: 0; }
     .reel-cap { margin-bottom: 6px; padding-bottom: 4px; }
   }
   @media (min-width: 1181px) and (max-width: 1440px) and (min-height: 680px) { .reels { --reel-fs: min(11px, 1.5dvh); } }
@@ -521,7 +551,8 @@
             <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>copy the rewrite</dd>
             <dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>copy the verbatim transcript</dd>
             <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>save to the Obsidian vault (or download the .md if no vault is set)</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo “Clear” (within 10 s)</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo “Clear” (within 10 s) or the last word edit</dd>
+            <dt><kbd>Del</kbd></dt><dd>delete the selected words (“Edit words”; arrows move, <kbd>Space</kbd> selects)</dd>
             <dt><kbd>Esc</kbd></dt><dd>leave the text field / close this panel</dd>
             <dt><kbd>?</kbd></dt><dd>show / hide this list</dd>
           </dl>
@@ -533,21 +564,33 @@
   </header>
 
   <div class="deck">
-    <!-- Sinistra: bobine ASCII; le parole trascritte escono dalla bobina superiore e scorrono nella trascrizione fedele -->
+    <!-- Sinistra: bobine ASCII; le parole trascritte escono dalla bobina superiore e si dissolvono in quella inferiore -->
     <aside class="reels" id="reels" aria-hidden="true">
       <div class="reel-stack">
         <div class="reel-cap"><span>Tape</span><b id="reelCap">idle</b></div>
         <pre class="reel-art" id="reelTop"></pre>
         <pre class="reel-art reel-tape" id="reelTape"></pre>
         <pre class="reel-art" id="reelBottom"></pre>
+        <div id="reelLive"><span></span></div>
+        <div id="tapeFlow"></div>
       </div>
     </aside>
     <!-- Centro: frasi trascritte e riscrittura -->
     <div class="center">
     <div class="views">
       <section class="panel">
-        <div class="head"><div class="head-left"><h2>Verbatim transcript</h2><span class="meta" id="rawMeta"></span></div></div>
-        <div class="scroll" id="transcript" aria-live="polite"></div>
+        <div class="head"><div class="head-left"><h2>Verbatim transcript</h2><span class="meta" id="rawMeta"></span></div>
+          <button class="small" id="editWords" type="button" aria-pressed="false" title="Select words to delete or correct before rewriting">Edit words</button></div>
+        <button id="rawDrawer" type="button" aria-expanded="false" aria-controls="transcript">Show captured text</button>
+        <div class="scroll" id="transcript"></div>
+        <div id="editBar" role="group" aria-label="Edit selected words" hidden>
+          <span id="editMsg" role="status"></span>
+          <button class="small" id="editDelete" type="button" title="Delete the selected words (Del)">Delete</button>
+          <input id="editInput" type="text" autocomplete="off" aria-label="Replacement for the selected words" placeholder="Correct to…">
+          <button class="small" id="editReplace" type="button" title="Replace the selected words (Enter in the field)">Replace</button>
+          <button class="small" id="editMatches" type="button" title="Also select every other occurrence of the selected words">Select all matches</button>
+          <button class="small" id="editUndo" type="button" title="Undo the last word edit (Ctrl+Z)">Undo</button>
+        </div>
         <div class="toolbar">
           <label class="inline grow" title="Language, duration and processing time of each segment (always visible on hover)"><input type="checkbox" id="showMeta"> segment details</label>
           <button class="small" id="rawCopy">Copy</button>
@@ -690,7 +733,6 @@
     </div>
   </div>
 </main>
-<div id="tapeFlow" aria-hidden="true"></div>
 <div id="quitScreen" class="boot-screen" hidden>
   <div class="boot-card" role="status" aria-live="polite" tabindex="-1" id="quitCard">
     <div class="boot-bar" id="quitBar" aria-hidden="true"></div>
@@ -827,6 +869,7 @@ function setText(el, text) { if (el.textContent !== text) el.textContent = text;
 function renderState() {
   const s = currentState();
   document.body.dataset.state = s;
+  setCapturing(recording || ui.flushing);
   const busyLabels = [...ui.busy.values()];
   const [label, detail] = {
     idle:       ["Connecting", "waiting for the server…"],
@@ -906,7 +949,8 @@ function renderLine(l) {
   const row = document.createElement("div"); row.className = "seg";
   const tm = document.createElement("time"); tm.textContent = fmt(l.offset);
   const body = document.createElement("div");
-  const p = document.createElement("div"); p.className = "txt"; p.textContent = l.text;
+  const p = document.createElement("div"); p.className = "txt";
+  if (editMode) renderWords(p, l); else p.textContent = l.text;
   const m = document.createElement("div"); m.className = "meta"; m.textContent = l.meta || "";
   body.append(p, m); row.append(tm, body); $("transcript").append(row);
   return row;
@@ -920,26 +964,183 @@ function rawWithTimestamps() { return lines.map(l => `[${fmt(l.offset)}] ${l.tex
 function addLine(text, offset, meta, extra = {}) {
   dropClearUndo();  // nuovo testo: «Annulla svuota» non avrebbe più un senso univoco
   const l = { offset, text, meta, ...extra }; lines.push(l); store.set("lines", lines);
-  const row = renderLine(l); updateRawMeta(); refreshPen();
-  $("transcript").scrollTop = $("transcript").scrollHeight;
-  tapeFlow(row, text);
+  renderLine(l); updateRawMeta(); refreshPen();
+  if (editMode) syncEditBar();   // chi sta correggendo non viene spostato in fondo
+  else $("transcript").scrollTop = $("transcript").scrollHeight;
+  if (recording || ui.flushing) tapeFlow(text);
 }
 function lastOffset() { return lines.length ? lines[lines.length - 1].offset + 1 : 0; }
-// Anteprima live: una sola riga provvisoria (non salvata in `lines`) con le prime parole del segmento in corso;
-// il segmento finale la sostituisce, un testo vuoto la toglie.
-let partialRow = null;
-function showPartial(text, offset) {
-  if (!text) { clearPartial(); return; }
-  if (!partialRow || !partialRow.isConnected) {
-    partialRow = renderLine({ offset, text, meta: "live preview · settles at the next pause" });
-    partialRow.classList.add("partial");
-  } else {
-    partialRow.querySelector("time").textContent = fmt(offset);
-    partialRow.querySelector(".txt").textContent = text;
-  }
-  $("transcript").scrollTop = $("transcript").scrollHeight;
+// Anteprima live: mai nella colonna, solo la coda del segmento in corso in fondo alla bobina inferiore.
+// Con movimento ridotto lo stesso riquadro mostra, fermo, l'ultima frase finale (vedi tapeFlow).
+const LIVE_CHARS = 44;
+function showPartial(text) {
+  const t = text || "", el = $("reelLive");
+  if (t) setText(el.firstElementChild, t.length > LIVE_CHARS ? "…" + t.slice(-LIVE_CHARS).replace(/^\S*\s/, "") : t);
+  el.classList.toggle("on", !!t);   // il testo resta mentre svanisce
 }
-function clearPartial() { if (partialRow) { partialRow.remove(); partialRow = null; } }
+function clearPartial() { showPartial(""); }
+// In registrazione il testo finisce nel buffer e il cassetto parte chiuso; allo stop la colonna torna normale.
+function setCapturing(on) {
+  const b = document.body;
+  if (b.classList.contains("capturing") === on) return;
+  b.classList.toggle("capturing", on);
+  setRawOpen(false);
+  if (!on) $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+function setRawOpen(open) {
+  document.body.classList.toggle("raw-open", open);
+  $("rawDrawer").setAttribute("aria-expanded", String(open));
+  setText($("rawDrawer"), open ? "Hide captured text" : "Show captured text");
+  if (open) { $("transcript").setAttribute("aria-live", "polite"); $("transcript").scrollTop = $("transcript").scrollHeight; }
+  else $("transcript").removeAttribute("aria-live");
+}
+
+// ---------------- correzione delle parole ----------------
+// Le righe non vengono mai modificate sul posto: ogni correzione ne crea di nuove, così l'annulla conserva solo
+// riferimenti e i segmenti arrivati dopo la correzione (solo in coda) restano al loro posto.
+const EDIT_UNDO_MAX = 50;
+const wordsOf = (text) => text.split(/\s+/).filter(Boolean);
+const EDGE_RE = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/su;   // punteggiatura prima · parola · punteggiatura dopo
+const normWord = (w) => (w.match(EDGE_RE)[2] || w).toLowerCase();
+let editMode = false, editAnchor = null, editUndo = [];         // editUndo: [{ before, count }]
+const editSel = new Map();                                      // riga → Set di indici di parola
+const wordChips = () => [...$("transcript").querySelectorAll(".wd")];
+function renderWords(el, l) {
+  wordsOf(l.text).forEach((w, i) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "wd"; b.textContent = w;
+    b.tabIndex = -1; b._l = l; b._i = i;
+    b.setAttribute("aria-pressed", String(!!editSel.get(l)?.has(i)));
+    el.append(b, " ");
+  });
+}
+// Selezione come sequenze contigue nella stessa riga: [{ l, from, to }] (to escluso), in ordine di testo.
+function editRuns() {
+  const runs = [];
+  for (const l of lines) {
+    let r = null;
+    for (const i of [...(editSel.get(l) || [])].sort((a, b) => a - b)) {
+      if (r && r.to === i) r.to++; else runs.push(r = { l, from: i, to: i + 1 });
+    }
+  }
+  return runs;
+}
+function syncEditBar(msg) {
+  const chips = wordChips(), runs = editRuns(), n = runs.reduce((t, r) => t + r.to - r.from, 0);
+  for (const c of chips) c.setAttribute("aria-pressed", String(!!editSel.get(c._l)?.has(c._i)));
+  if (chips.length && !chips.some(c => c.tabIndex === 0)) chips[0].tabIndex = 0;
+  $("editDelete").disabled = $("editReplace").disabled = $("editMatches").disabled = $("editInput").disabled = !n;
+  $("editUndo").disabled = !editUndo.length;
+  setText($("editMsg"), msg || (n ? `${n} word${n === 1 ? "" : "s"} selected` : "Click words to select them; Shift+click selects a range."));
+}
+// Una sola sequenza: il campo parte dal testo attuale, pronto da ritoccare. Più sequenze: campo vuoto.
+function prefillEdit() {
+  const runs = editRuns();
+  $("editInput").value = runs.length === 1 ? wordsOf(runs[0].l.text).slice(runs[0].from, runs[0].to).join(" ") : "";
+}
+function selectWord(l, i, on) {
+  const set = editSel.get(l) || new Set();
+  if (on) set.add(i); else set.delete(i);
+  if (set.size) editSel.set(l, set); else editSel.delete(l);
+}
+function pickWord(chip, range) {
+  const chips = wordChips(), to = chips.indexOf(chip);
+  const from = range && editAnchor ? chips.findIndex(c => c._l === editAnchor.l && c._i === editAnchor.i) : -1;
+  if (from >= 0) for (const c of chips.slice(Math.min(from, to), Math.max(from, to) + 1)) selectWord(c._l, c._i, true);
+  else { selectWord(chip._l, chip._i, !editSel.get(chip._l)?.has(chip._i)); editAnchor = { l: chip._l, i: chip._i }; }
+  focusWord(chip); prefillEdit(); syncEditBar();
+}
+function focusWord(chip) {
+  for (const c of $("transcript").querySelectorAll('.wd[tabindex="0"]')) c.tabIndex = -1;
+  chip.tabIndex = 0; chip.focus();
+}
+function clearSelection() { editSel.clear(); editAnchor = null; $("editInput").value = ""; }
+function setEditMode(on) {
+  editMode = on; clearSelection();
+  $("editWords").setAttribute("aria-pressed", String(on)); setText($("editWords"), on ? "Done" : "Edit words");
+  $("editBar").hidden = !on; $("transcript").classList.toggle("editing", on);
+  if (on && document.body.classList.contains("capturing")) setRawOpen(true);
+  renderTranscript(); syncEditBar();
+}
+function resetEdits() { editUndo = []; clearSelection(); if (editMode) syncEditBar(); }
+function setLines(next) {
+  lines.length = 0; lines.push(...next); store.set("lines", lines);
+  clearSelection(); renderTranscript();
+}
+// change(words, run) riscrive in words la sequenza; le sequenze si applicano dall'ultima alla prima.
+function applyEdit(change, msg) {
+  const runs = editRuns();
+  if (!runs.length) return;
+  const focusAt = wordChips().findIndex(c => editSel.get(c._l)?.has(c._i));
+  const before = lines.slice(), changed = new Map();
+  for (const r of runs.reverse()) {
+    if (!changed.has(r.l)) changed.set(r.l, wordsOf(r.l.text));
+    change(changed.get(r.l), r);
+  }
+  const next = lines.map(l => changed.has(l) ? { ...l, text: changed.get(l).join(" ") } : l).filter(l => l.text);
+  editUndo.push({ before, count: next.length });
+  if (editUndo.length > EDIT_UNDO_MAX) editUndo.shift();
+  setLines(next); syncEditBar(msg);
+  const chips = wordChips();
+  if (chips.length) focusWord(chips[Math.min(Math.max(focusAt, 0), chips.length - 1)]);
+}
+function deleteWords() {
+  const n = editRuns().reduce((t, r) => t + r.to - r.from, 0);
+  applyEdit((words, r) => {
+    const end = (words[r.to - 1].match(/[.!?…]+$/) || [""])[0];
+    words.splice(r.from, r.to - r.from);
+    // la parola tolta chiudeva la frase: il punto passa a quella che resta prima
+    if (end && r.from > 0 && !/[.!?…]$/.test(words[r.from - 1])) words[r.from - 1] = words[r.from - 1].replace(/[,;:]+$/, "") + end;
+  }, `${n} word${n === 1 ? "" : "s"} deleted`);
+}
+function replaceWords() {
+  const runs = editRuns(), text = wordsOf($("editInput").value).join(" ");
+  if (!runs.length) return;
+  if (!text) { toast("Type the correction, or use “Delete” to remove the words.", "info"); $("editInput").focus(); return; }
+  const many = runs.length > 1;
+  applyEdit((words, r) => {
+    // una sequenza: vale alla lettera ciò che è scritto nel campo; più sequenze: ognuna tiene la sua punteggiatura
+    const pre = many ? words[r.from].match(EDGE_RE)[1] : "", post = many ? words[r.to - 1].match(EDGE_RE)[3] : "";
+    words.splice(r.from, r.to - r.from, ...wordsOf(pre + text + post));
+  }, many ? `${runs.length} places corrected` : "Corrected");
+}
+function selectMatches() {
+  const patterns = editRuns().map(r => wordsOf(r.l.text).slice(r.from, r.to).map(normWord));
+  for (const l of lines) {
+    const words = wordsOf(l.text).map(normWord);
+    for (const p of patterns)
+      for (let i = 0; i + p.length <= words.length; i++)
+        if (p.every((w, k) => w === words[i + k])) for (let k = 0; k < p.length; k++) selectWord(l, i + k, true);
+  }
+  // il campo conserva il testo della prima sequenza: si corregge una volta e vale per tutte
+  syncEditBar();
+}
+function undoEdit() {
+  const u = editUndo.pop();
+  if (!u) return false;
+  setLines([...u.before, ...lines.slice(u.count)]); syncEditBar("Last edit undone");
+  return true;
+}
+$("editWords").onclick = () => setEditMode(!editMode);
+$("rawDrawer").onclick = () => setRawOpen(!document.body.classList.contains("raw-open"));
+$("editDelete").onclick = deleteWords;
+$("editReplace").onclick = replaceWords;
+$("editMatches").onclick = selectMatches;
+$("editUndo").onclick = undoEdit;
+$("editInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.isComposing) { e.preventDefault(); replaceWords(); }
+});
+$("transcript").addEventListener("click", (e) => { const c = e.target.closest(".wd"); if (c) pickWord(c, e.shiftKey); });
+// Sulle parole Spazio e Invio selezionano (preventDefault: la scorciatoia globale non avvia la registrazione).
+$("transcript").addEventListener("keydown", (e) => {
+  const c = e.target.closest(".wd");
+  if (!c || e.ctrlKey || e.metaKey || e.altKey) return;
+  const chips = wordChips(), at = chips.indexOf(c);
+  const to = { ArrowRight: at + 1, ArrowDown: at + 1, ArrowLeft: at - 1, ArrowUp: at - 1, Home: 0, End: chips.length - 1 }[e.key];
+  if (to !== undefined) { e.preventDefault(); if (chips[to]) focusWord(chips[to]); }
+  else if (e.key === " " || e.key === "Enter") { e.preventDefault(); if (!e.repeat) pickWord(c, e.shiftKey); }
+  else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); if (!e.repeat) deleteWords(); }
+});
+$("transcript").addEventListener("keyup", (e) => { if (e.key === " " && e.target.closest(".wd")) e.preventDefault(); });
 
 // ---------------- versione AudioPen ----------------
 function renderMarkdown(md, el) {
@@ -1050,6 +1251,11 @@ function setLlmStatus(state, full, short) {
 // Riscrittura con contatore dei secondi e «Annulla». L'AbortController interrompe solo l'attesa
 // lato client: se Ollama ha già iniziato a generare, il server può completare comunque l'elaborazione.
 let rewriteTick = null;
+// Lingua per l'LLM: quella rilevata da Whisper, se tutti i segmenti concordano; altrimenti la stima il server dal testo.
+function transcriptLang() {
+  const langs = new Set(lines.map(l => l.lang));
+  return langs.size === 1 ? [...langs][0] || undefined : undefined;
+}
 async function rewrite({ auto = false } = {}) {
   const text = rawText();
   if (!text) { toast("There is no transcript to rewrite yet.", "info"); return; }
@@ -1068,7 +1274,7 @@ async function rewrite({ auto = false } = {}) {
   try {
     const r = await api("/api/rewrite", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, style, model: $("llmModel").value || undefined }), signal: ctl.signal,
+      body: JSON.stringify({ text, style, model: $("llmModel").value || undefined, language: transcriptLang() }), signal: ctl.signal,
     });
     pens[style] = { text: r.text, model: r.model, seconds: r.processing_seconds, warning: r.warning, source };
     store.set("pens", pens);
@@ -1266,7 +1472,7 @@ function reelTargetRps() {
 //   colonne 0…26 corpo della bobina · 27–28 braccio e rulli guida · 29 nastro · 30 marcatori di direzione.
 // Il nastro corre a destra: esce dal fianco destro della bobina superiore (riga del mozzo) sul rullo guida ○,
 // scende in una linea verticale continua e rientra nella bobina inferiore. A SINISTRA del tratto libero resta una
-// corsia vuota larga 29 colonne: lì scorrono le parole trascritte prima di confluire nella trascrizione fedele.
+// corsia vuota larga 29 colonne: lì scorrono le parole trascritte prima di dissolversi nella bobina inferiore.
 const REEL_COLS = 31;
 const REEL_ART = [
   "        ╭─────────╮        ",
@@ -1439,23 +1645,18 @@ reelSync();
 // ---------------- frasi sul nastro ----------------
 // Ogni segmento nuovo viene diviso in brevi frasi compiute (tagli naturali sulla punteggiatura, altrimenti gruppi
 // di poche parole che stanno nella corsia) e ogni frase parte dalla bobina SUPERIORE (la riga in cui il nastro
-// lascia la bobina) come un cartellino, scende nella corsia a SINISTRA del nastro,
-// a velocità costante come se viaggiasse col nastro, e poi piega a destra fino al punto esatto in cui la frase sta
-// nella trascrizione fedele (misurato con un Range sul testo). Viaggio calmo e leggibile: 4,5 s a nastro lento, fino a 3,0 s
-// con nastro veloce, modulato con dolcezza dal livello audio e smussato fra un segmento e l'altro (niente salti);
-// col parlato fitto (segmenti ogni ~1 s, es. large-v3-turbo) il viaggio scende fino a 2,2 s e la fila si stringe,
-// poi dopo le pause torna piano verso il passo calmo. I cartellini si susseguono distanziati di circa una riga e
-// mezza (~1,2 col parlato fitto; sfasamento totale ≤ 45%…32% della durata) e i segmenti in arrivo si mettono in
+// lascia la bobina) come un cartellino e scende a velocità costante nella corsia a SINISTRA del nastro fin dentro la
+// bobina INFERIORE, dove la maschera verticale di #tapeFlow lo dissolve. Il tratto libero dura 2,5 s a nastro lento,
+// meno con nastro veloce o parlato fitto, senza salti fra un segmento e l'altro. I segmenti in arrivo si mettono in
 // coda nella stessa corsia senza accavallarsi né sorpassarsi.
-// Il testo vero è già nel DOM, leggibile e selezionabile dal primo istante: i cartellini sono solo un eco
-// decorativo che si posa sopra le frasi. Niente animazione con movimento ridotto, sidebar nascosta, scheda in
-// background o nastro fuori vista: il testo compare subito.
-const TAPE_CHUNKS = 6, TAPE_MAX_LIVE = 24, TAPE_SPREAD = 0.45;  // frasi per segmento, frasi in volo, sfasamento max
+// Il testo vero è già nel buffer `lines`: i cartellini sono solo un eco. Con movimento ridotto nessun viaggio:
+// l'ultima frase compare ferma nella bobina inferiore. Sidebar nascosta o scheda in background: niente.
+const TAPE_CHUNKS = 12, TAPE_MAX_LIVE = 40, TAPE_SPREAD = 0.45;  // frasi per segmento, frasi in volo, sfasamento max
 const TAPE_CHUNK_WORDS = 5, TAPE_CHUNK_CHARS = 28;              // una frase deve stare nella corsia (29 colonne)
 const TAPE_DUR_SLOW = 4500, TAPE_DUR_FAST = 3000, TAPE_DUR_BRISK = 2200;  // brisk: parlato fitto, segmenti ravvicinati
 const TAPE_SPREAD_BRISK = 0.32;                                 // fila più compatta quando il parlato è fitto
 const TAPE_GAP_LINES = 1.5, TAPE_GAP_LINES_BRISK = 1.2, TAPE_GAP_MIN_PX = 19;  // distanza fra cartellini (≥ altezza)
-const TAPE_MAX_WAIT = 1600;                                     // attesa massima per entrare nella corsia
+const TAPE_MAX_WAIT = 5000;                                     // attesa massima per entrare nella corsia
 let tapeLive = 0, tapeDur = null;
 // Ritmo: aggiornato a ogni segmento finale, anche quando l'animazione non parte, così resta fedele al parlato.
 function tapeNoteArrival(now) {
@@ -1468,13 +1669,13 @@ function tapeNoteArrival(now) {
   p.brisk = p.gap == null ? 0 : clamp01((TAPE_GAP_CALM - p.gap) / (TAPE_GAP_CALM - TAPE_GAP_BRISK));
   p.lastAt = now;
 }
-// Frasi come intervalli [start, end) sul testo originale, così il Range le ritrova esattamente nella trascrizione.
-function tapeChunks(text) {
+// Frasi come intervalli [start, end) sul testo originale; maxChars = quanti caratteri stanno nella corsia.
+function tapeChunks(text, maxChars) {
   const out = [];
   let cur = null;
   for (const m of text.matchAll(/\S+/g)) {
     const w = m[0], end = m.index + w.length;
-    if (cur && (cur.words >= TAPE_CHUNK_WORDS || end - cur.start > TAPE_CHUNK_CHARS)) { out.push(cur); cur = null; }
+    if (cur && (cur.words >= TAPE_CHUNK_WORDS || end - cur.start > maxChars)) { out.push(cur); cur = null; }
     if (!cur) cur = { start: m.index, end, words: 0 };
     cur.end = end; cur.words++;
     if (/[,;:.!?…—–)\]»"”]$/.test(w) || /^[—–-]$/.test(w)) { out.push(cur); cur = null; }   // fine di frase o inciso
@@ -1482,7 +1683,7 @@ function tapeChunks(text) {
   if (cur) out.push(cur);
   // una parola orfana in coda si riunisce alla frase precedente, se ci sta
   const last = out[out.length - 1], prev = out[out.length - 2];
-  if (prev && last.words === 1 && last.end - prev.start <= TAPE_CHUNK_CHARS + 6) { prev.end = last.end; prev.words++; out.pop(); }
+  if (prev && last.words === 1 && last.end - prev.start <= maxChars) { prev.end = last.end; prev.words++; out.pop(); }
   return out;
 }
 // Impulso arancione della bobina superiore: acceso mentre le frasi si staccano dal mozzo. Una sola chiamata per
@@ -1503,22 +1704,23 @@ function reelGlow(spanMs = 0) {
   if (!s.on) { s.on = true; $("reelTop").classList.add("reel-glow"); }
   if (!s.timer) s.timer = setTimeout(reelGlowCheck, s.until - performance.now());
 }
-function tapeFlow(row, text) {
+function tapeFlow(text) {
   const now = performance.now();
   tapeNoteArrival(now);
-  if (!row || reelMotionMq.matches || reelHiddenMq.matches || document.hidden || !row.isConnected) return;
-  const tape = $("reelTape"), tr = tape.getBoundingClientRect(), view = $("transcript").getBoundingClientRect();
-  if (!tr.width || !tr.height || tr.bottom < 0 || tr.top > innerHeight || !view.height) return;
-  const node = row.querySelector(".txt").firstChild;
-  if (!node) return;
-  const chunks = tapeChunks(text).slice(0, Math.max(0, Math.min(TAPE_CHUNKS, TAPE_MAX_LIVE - tapeLive)));
+  if (reelMotionMq.matches) { showPartial(text); return; }
+  if (reelHiddenMq.matches || document.hidden) return;
+  const layer = $("tapeFlow"), box = layer.getBoundingClientRect(), tr = $("reelTape").getBoundingClientRect();
+  if (!box.width || !tr.height || box.bottom < 0 || box.top > innerHeight) return;
+  // geometria (relativa allo strato): REEL_COLS colonne fisse, il nastro nella colonna REEL_LEFT; la corsia parte
+  // dalla bobina superiore, alla riga in cui il nastro si stacca dal mozzo (REEL_CY), e finisce nella bobina inferiore
+  const lh = parseFloat(getComputedStyle(layer).fontSize) * 1.15, ch = tr.width / REEL_COLS;
+  const laneRight = REEL_LEFT * ch - 3;                      // bordo destro dei cartellini, appena prima del nastro
+  const yStart = $("reelTop").getBoundingClientRect().top - box.top + (REEL_CY + 1) * lh;
+  const yEnd = box.height - 4 * lh;                          // qui la maschera è già trasparente
+  // cartellino a 11px mono ≈ 6,7 px per carattere + 10 px di bordi
+  const maxChars = Math.max(10, Math.min(TAPE_CHUNK_CHARS, Math.floor((laneRight - 10) / 6.7)));
+  const chunks = tapeChunks(text, maxChars).slice(0, Math.max(0, Math.min(TAPE_CHUNKS, TAPE_MAX_LIVE - tapeLive)));
   if (!chunks.length) return;
-  // geometria: REEL_COLS colonne fisse, il nastro nella colonna REEL_LEFT; la corsia parte dalla bobina superiore,
-  // alla riga in cui il nastro si stacca dal mozzo (REEL_CY), e scende fino in fondo al tratto di nastro
-  const lh = parseFloat(getComputedStyle(tape).fontSize) * 1.15, ch = tr.width / REEL_COLS;
-  const topR = $("reelTop").getBoundingClientRect();
-  const laneRight = tr.left + REEL_LEFT * ch - 3;            // bordo destro dei cartellini, appena prima del nastro
-  const yStart = (topR.height ? topR.top : tr.top) + (topR.height ? REEL_CY + 1 : 0) * lh;
   // più veloce il nastro, più breve il viaggio; il livello audio (già smussato) aggiunge solo una lieve spinta
   const tapeK = clamp01(reel.rps / REEL_RPS.boost);
   const levelK = reelDb == null ? 0 : clamp01((reelDb + 60) / 40);
@@ -1535,7 +1737,8 @@ function tapeFlow(row, text) {
   const dur = Math.round(tapeDur);
   // un cartellino ogni ~1,5 righe di discesa (~1,2 col parlato fitto, mai meno dell'altezza di un cartellino),
   // senza che la fila superi il TAPE_SPREAD della durata
-  const descentPx = Math.max(lh, tr.bottom - lh - 2 - yStart), pxPerMs = descentPx / (0.56 * dur);
+  const pxPerMs = Math.max(lh, tr.bottom - box.top - lh - 2 - yStart) / (0.56 * dur);
+  const travelPx = Math.max(lh, yEnd - yStart), travelMs = Math.round(travelPx / pxPerMs);
   const gapPx = Math.max(TAPE_GAP_MIN_PX, lh * (TAPE_GAP_LINES - (TAPE_GAP_LINES - TAPE_GAP_LINES_BRISK) * brisk));
   const spread = TAPE_SPREAD - (TAPE_SPREAD - TAPE_SPREAD_BRISK) * brisk;
   const stagger = chunks.length > 1
@@ -1546,41 +1749,30 @@ function tapeFlow(row, text) {
   if (lane) {
     const catchUp = pxPerMs > lane.v ? lane.d / lane.v - lane.d / pxPerMs : 0;
     wait = Math.max(0, lane.t + gapPx / lane.v + catchUp - now);
-    if (wait > TAPE_MAX_WAIT) return;   // corsia troppo piena: il testo è già nella trascrizione, nessun eco
+    if (wait > TAPE_MAX_WAIT) return;   // corsia troppo piena: il testo è già nel buffer, nessun eco
   }
-  const clampY = (y) => Math.max(view.top + 4, Math.min(view.bottom - 18, y));
-  const layer = $("tapeFlow"), range = document.createRange();
-  row.classList.add("tape-in");
-  let left = chunks.length;
-  const landed = () => { if (--left <= 0) row.classList.remove("tape-in"); };
-  const len = node.length;
   // un'unica accensione per tutta la fila di cartellini (con la coda in attesa si allunga solo la scadenza)
   reelGlow(wait + (chunks.length - 1) * stagger);
-  tapePace.lane = { t: now + wait + (chunks.length - 1) * stagger, v: pxPerMs, d: descentPx };
+  tapePace.lane = { t: now + wait + (chunks.length - 1) * stagger, v: pxPerMs, d: travelPx };
   chunks.forEach((c, i) => {
     const delay = Math.round(wait + i * stagger);
-    range.setStart(node, Math.min(c.start, len)); range.setEnd(node, Math.min(c.end, len));
-    const r = range.getClientRects()[0] || range.getBoundingClientRect();   // frase a capo: si posa sul primo pezzo
     const el = document.createElement("span"); el.className = "tape-word";
     el.textContent = text.slice(c.start, c.end).replace(/\s+/g, " ");
     layer.append(el); tapeLive++;
-    const w = el.offsetWidth, h = el.offsetHeight, x0 = Math.max(tr.left, laneRight - w);
-    const yEnd = Math.max(yStart + lh, tr.bottom - h - 2);
-    const tx = r.left - 4, ty = clampY(r.top + (r.height - h) / 2);
-    const at = (x, y) => `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    el.style.maxWidth = laneRight + "px";
+    const x = Math.max(0, laneRight - el.offsetWidth);
+    const at = (y) => `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
     const a = el.animate([
-      { transform: at(x0, yStart), opacity: 0, offset: 0 },
-      { transform: at(x0, yStart + lh * 0.3), opacity: 1, offset: 0.06, easing: "linear" },   // discesa a velocità di nastro
-      { transform: at(x0, yEnd), opacity: 1, offset: 0.62, easing: "cubic-bezier(.4, 0, .2, 1)" },
-      { transform: at(tx, ty), opacity: 1, offset: 0.94 },
-      { transform: at(tx, ty), opacity: 0, offset: 1 },
-    ], { duration: dur, delay, fill: "backwards" });
+      { transform: at(yStart), opacity: 0, offset: 0 },
+      { transform: at(yStart + travelPx * 0.05), opacity: 1, offset: 0.05 },
+      { transform: at(yStart + travelPx * 0.75), opacity: 1, offset: 0.75 },
+      { transform: at(yEnd), opacity: 0, offset: 1 },
+    ], { duration: travelMs, delay, fill: "both" });
     let done = false;
-    const end = () => { if (done) return; done = true; el.remove(); tapeLive--; landed(); };
+    const end = () => { if (done) return; done = true; el.remove(); tapeLive--; };
     a.onfinish = end; a.oncancel = end;
-    setTimeout(end, dur + delay + 150);   // rete di sicurezza: la riga si accende comunque
+    setTimeout(end, travelMs + delay + 150);   // rete di sicurezza
   });
-  range.detach?.();
 }
 function renderMeterRead() {
   const thr = "threshold " + fmtDb(parseFloat($("thr").value));
@@ -1944,7 +2136,7 @@ async function start() {
     if (sock !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
     if (m.type === "partial") {
-      showPartial(m.text, sessionOffset + (m.offset || 0));
+      showPartial(m.text);
     } else if (m.type === "segment") {
       clearPartial();
       sessionNew++;
@@ -2118,7 +2310,11 @@ $("rawMd").onclick = () => lines.length ? download(`pensieve-transcript-${stamp(
 // oppure appena arriva nuovo testo (ripristinarla allora mescolerebbe due sessioni).
 const UNDO_MS = 10000;
 let clearUndo = null;  // { snap: { lines, pens }, toast }
-function renderTranscript() { $("transcript").innerHTML = ""; lines.forEach(renderLine); updateRawMeta(); refreshPen(); }
+function renderTranscript() {
+  const el = $("transcript"), top = el.scrollTop;
+  el.innerHTML = ""; lines.forEach(renderLine); el.scrollTop = top;
+  updateRawMeta(); refreshPen();
+}
 function dropClearUndo() { if (clearUndo) { const t = clearUndo.toast; clearUndo = null; dismissToast(t); } }
 function clearTranscript() {
   if (recording) { toast("Stop recording before clearing.", "info"); return; }
@@ -2126,7 +2322,7 @@ function clearTranscript() {
   dropClearUndo();
   const snap = { lines: lines.slice(), pens: { ...pens } }, n = lines.length;
   lines.length = 0; pens = {}; store.set("lines", lines); store.set("pens", pens);
-  renderTranscript();
+  renderTranscript(); resetEdits();
   const entry = { snap, toast: null };
   entry.toast = toast(`Transcript cleared (${n} segment${n === 1 ? "" : "s"}).`, "info", {
     duration: UNDO_MS, action: { label: "Undo", run: () => undoClear(entry) },
@@ -2140,7 +2336,7 @@ function undoClear(entry = clearUndo) {
   if (clearUndo === entry) { clearUndo = null; dismissToast(entry.toast); }
   lines.length = 0; lines.push(...snap.lines); pens = snap.pens;
   store.set("lines", lines); store.set("pens", pens);
-  renderTranscript();
+  renderTranscript(); resetEdits();
   toast("Transcript and rewrites restored.", "ok");
   return true;
 }
@@ -2330,6 +2526,8 @@ document.addEventListener("keydown", (e) => {
     if (!$("keys").hidden) { e.preventDefault(); setKeysOpen(false); $("keysBtn").focus(); }
     else if (!$("penMenu").hidden) { e.preventDefault(); setPenMenuOpen(false); $("penMenuBtn").focus(); }
     else if (typing) e.target.blur();
+    else if (editMode && editSel.size) { clearSelection(); syncEditBar(); }
+    else if (editMode) { setEditMode(false); $("editWords").focus(); }
     return;
   }
   // Ctrl+Invio e Ctrl+S non inseriscono testo: valgono anche dentro i campi.
@@ -2351,6 +2549,11 @@ document.addEventListener("keydown", (e) => {
   if (ctrl && !e.altKey && !e.shiftKey && e.code === "KeyZ" && clearUndo) {
     e.preventDefault();
     if (!e.repeat) undoClear();
+    return;
+  }
+  if (ctrl && !e.altKey && !e.shiftKey && e.code === "KeyZ" && editMode && editUndo.length) {
+    e.preventDefault();
+    if (!e.repeat) undoEdit();
     return;
   }
   if (ctrl && e.shiftKey && !e.altKey && e.code === "KeyC") {
