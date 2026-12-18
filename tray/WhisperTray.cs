@@ -190,33 +190,23 @@ namespace WhisperTray
 
         // ---------------------------------------------------------------- icon
 
-        private static Icon MakeIcon(Color color)
+        // The app logo (embedded pensieve.ico) with a status dot in the bottom-right corner.
+        private static Icon MakeIcon(Color status)
         {
-            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Stream ico = typeof(TrayContext).Assembly.GetManifestResourceStream("pensieve.ico"))
+            using (Icon logo = new Icon(ico, SystemInformation.SmallIconSize))
+            using (Bitmap bmp = logo.ToBitmap())
             {
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-                    using (SolidBrush bg = new SolidBrush(color))
-                        g.FillEllipse(bg, 0, 0, 31, 31);
-                    using (SolidBrush white = new SolidBrush(Color.White))
-                    using (Pen pen = new Pen(Color.White, 2.4f))
-                    {
-                        // microphone capsule
-                        using (GraphicsPath cap = new GraphicsPath())
-                        {
-                            cap.AddArc(11, 5, 10, 10, 180, 180);
-                            cap.AddLine(21, 10, 21, 15);
-                            cap.AddArc(11, 11, 10, 10, 0, 180);
-                            cap.CloseFigure();
-                            g.FillPath(white, cap);
-                        }
-                        // U-mount, stand and base
-                        g.DrawArc(pen, 8, 8, 16, 14, 0, 180);
-                        g.DrawLine(pen, 16, 22, 16, 26);
-                        g.DrawLine(pen, 11, 26, 21, 26);
-                    }
+                    float d = bmp.Width * 0.44f;
+                    float ring = bmp.Width / 16f;
+                    float pos = bmp.Width - d - ring / 2f;
+                    using (SolidBrush dot = new SolidBrush(status))
+                        g.FillEllipse(dot, pos, pos, d, d);
+                    using (Pen outline = new Pen(Color.FromArgb(25, 24, 21), ring))
+                        g.DrawEllipse(outline, pos, pos, d, d);
                 }
                 IntPtr h = bmp.GetHicon();
                 try
@@ -474,10 +464,16 @@ namespace WhisperTray
             if (exited)
             {
                 timer.Stop();
-                int code = 0;
+                int? code = null;
                 try { code = p.ExitCode; } catch (Exception) { }
+                if (code == 0)
+                {
+                    // Intentional stop, e.g. the Quit button in the web UI (POST /api/shutdown): close the tray too.
+                    ExitApp();
+                    return;
+                }
                 SetState(ServerState.Error, Program.AppName + ": Error");
-                ShowError("The Pensieve server (app.py) exited unexpectedly (exit code " + code + ").");
+                ShowError("The Pensieve server (app.py) exited unexpectedly (exit code " + (code.HasValue ? code.ToString() : "unknown") + ").");
                 return;
             }
 

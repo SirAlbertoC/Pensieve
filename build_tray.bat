@@ -11,6 +11,7 @@ if not exist "%CSC%" (
 
 "%CSC%" /nologo /target:winexe /optimize+ /warn:4 /warnaserror+ /platform:anycpu ^
     /reference:System.dll /reference:System.Drawing.dll /reference:System.Windows.Forms.dll ^
+    /win32icon:"%~dp0tray\pensieve.ico" /resource:"%~dp0tray\pensieve.ico",pensieve.ico ^
     /out:"%~dp0WhisperTray.exe" "%~dp0tray\WhisperTray.cs"
 if errorlevel 1 (
     echo [ERRORE] Compilazione fallita.
