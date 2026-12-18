@@ -105,8 +105,8 @@ Press **REC** / **Stop** or `Space`. The note is then rewritten automatically if
 
 Two other ways to start it on Windows:
 
-- **`WHISPER.bat`**: double-click. Starts Ollama if needed, the server and the browser. It forwards its arguments,
-  e.g. `WHISPER.bat --language en`.
+- **`Pensieve.bat`**: double-click. Starts Ollama if needed, the server and the browser. It forwards its arguments,
+  e.g. `Pensieve.bat --language en`.
 - **`WhisperTray.exe`**: run `build_tray.bat` once to compile it (it uses the `csc.exe` shipped with Windows), then
   double-click it. It must stay in the project folder.
 
@@ -189,7 +189,7 @@ development machine. The active device and type are shown at the top of the page
   `http://` addresses other than localhost.
 - **Transcripts appear in the logs.** Recognised text is printed to the console and, with the tray launcher, to
   `whisper_server.log` (git-ignored). Remove it before sharing logs.
-- **Italian leftovers.** The UI is in English, but `WHISPER.bat`, `verify.py`, code comments, the LLM prompts and the
+- **Italian leftovers.** The UI is in English, but `Pensieve.bat`, `verify.py`, code comments, the LLM prompts and the
   headings in exported notes are still Italian. Italian is also the most tested language.
 - **8 GB GPUs are tight.** With `qwen2.5:7b` loaded next to `large-v3-turbo`, video memory can run out: live
   transcription slows down and the first words can take many seconds to appear. Ollama keeps a model loaded for about
@@ -238,7 +238,7 @@ app.py               server: transcription, rewriting, Obsidian export, API
 static/index.html    self-contained frontend
 pensieve_logo.png    logo and favicon
 verify.py            end-to-end test suite
-WHISPER.bat          double-click launcher
+Pensieve.bat         double-click launcher
 build_tray.bat       compiles tray/WhisperTray.cs into WhisperTray.exe
 examples/mic_cli.py  original terminal prototype (needs `pip install sounddevice`)
 .env.example         documented configuration

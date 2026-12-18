@@ -2206,7 +2206,7 @@ class ExitAwareServer(uvicorn.Server):
 
 def release_console() -> None:
     """Windows: stacca il processo dalla sua console, se ne ha una visibile. La finestra si chiude da sola quando
-    esce l'ultimo processo collegato: con WHISPER.bat basta uscire con codice 0. Una shell interattiva da cui è
+    esce l'ultimo processo collegato: con Pensieve.bat basta uscire con codice 0. Una shell interattiva da cui è
     stato lanciato "python app.py" resta aperta di proposito: chiuderla ucciderebbe la sessione dell'utente,
     e per lo stesso motivo non si termina mai il processo padre."""
     if os.name != "nt":
