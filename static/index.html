@@ -259,6 +259,17 @@
   .header-right { display: flex; align-items: center; gap: 10px; }
   #keysBtn { width: 28px; height: 28px; padding: 0; font-weight: 600; font-size: 13px; }
   .keys-wrap { position: relative; }
+  /* Schermi stretti: i comandi vanno a capo invece di uscire dal bordo; l'elenco scorciatoie si àncora all'header */
+  @media (max-width: 600px) {
+    header { position: relative; }
+    .header-right { flex-wrap: wrap; }
+    .keys-wrap { position: static; }
+    header #keys { top: calc(100% + 6px); max-width: 100%; }
+  }
+  /* Quit: primo clic = richiesta di conferma (rosso, 4 s), secondo clic = spegnimento */
+  #quitBtn { height: 28px; padding: 0 10px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  #quitBtn:hover:not(.armed) { color: var(--err); border-color: var(--err); }
+  #quitBtn.armed, #quitBtn.armed:hover { background: var(--err); border-color: var(--err); color: var(--on-err); }
   #keys { position: absolute; right: 0; top: 36px; width: 330px; background: var(--panel); border: var(--bw) solid var(--edge); border-radius: var(--radius-lg); padding: 12px 14px; z-index: 8; font-size: 13px; transform-origin: top right; }
   #keys[hidden] { display: none; }
   #keys h3 { font-size: 13px; margin: 0 0 8px; }
@@ -331,6 +342,8 @@
                      animation: boot-sweep 1.2s var(--ease) infinite; }
   @keyframes boot-sweep { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
   .boot-meta { display: flex; flex-direction: column; gap: 3px; }
+  #quitStatus { font: 600 15px/1.35 var(--sans); color: var(--ink); }
+  #quitDetail { font-size: 13px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
   #bootStatus { font: 600 13px/1.35 var(--mono); color: var(--ink); }
   #bootDetail { font-size: 12.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 
@@ -515,6 +528,7 @@
           <p>While typing in a text field only <kbd>Esc</kbd>, <kbd>Ctrl</kbd> <kbd>Enter</kbd> and <kbd>Ctrl</kbd> <kbd>S</kbd> work, since they don’t insert characters.</p>
         </div>
       </div>
+      <button id="quitBtn" type="button" title="Stop recording and shut down Pensieve">Quit</button>
     </div>
   </header>
 
@@ -677,6 +691,15 @@
   </div>
 </main>
 <div id="tapeFlow" aria-hidden="true"></div>
+<div id="quitScreen" class="boot-screen" hidden>
+  <div class="boot-card" role="status" aria-live="polite" tabindex="-1" id="quitCard">
+    <div class="boot-bar" id="quitBar" aria-hidden="true"></div>
+    <div class="boot-meta">
+      <div id="quitStatus"></div>
+      <div id="quitDetail"></div>
+    </div>
+  </div>
+</div>
 <div id="toasts"></div>
 
 <script>
@@ -727,6 +750,7 @@ class Capture extends AudioWorkletProcessor {
 registerProcessor("capture", Capture);`;
 
 let ws = null, wsGen = 0, flushTimer = null, unloading = false;
+let quitting = false;  // spegnimento richiesto con «Quit»: niente toast, riavvii automatici né riconnessioni
 let ctx = null, stream = null, srcNode = null, node = null, muteNode = null, analyser = null, recording = false, sessionOffset = 0, sessionNew = 0;
 let rewriteCtl = null;
 // Trascrizione grezza salvata: [{offset, text, meta}] — la base di ogni riscrittura.
@@ -740,6 +764,7 @@ let pens = store.get("pens", {});
 const TOAST_MAX = 3;
 const TOAST_MS = { error: 8000, warn: 6000, ok: 4000, info: 4000 };
 function toast(msg, kind = "error", opts = {}) {
+  if (quitting) return null;  // disconnessioni attese: lo stato lo mostra la schermata di chiusura
   (kind === "error" ? console.error : kind === "warn" ? console.warn : console.log)(msg);
   const box = $("toasts");
   for (const t of box.children) {
@@ -993,6 +1018,7 @@ async function loadStyles() {
 }
 let llmOk = false, llmAvailable = false;
 async function checkLlm() {
+  if (quitting) return;
   try {
     const s = await api("/api/llm/status");
     // Selettore: modelli installati sul server LLM; predefinito = LLM_MODEL del server.
@@ -1092,6 +1118,7 @@ function finishBoot(h) {
 // Server spento = stato persistente "offline" nella banda e un solo toast, non uno ogni tentativo.
 let healthTimer = null, healthInFlight = false, healthQueued = false, serverInit = false, offlineNotified = false, obsInit = false;
 async function loadHealth() {
+  if (quitting) return;
   if (healthInFlight) { healthQueued = true; return; }
   healthInFlight = true;
   clearTimeout(healthTimer); healthTimer = null;
@@ -1163,7 +1190,7 @@ async function loadHealth() {
   } finally {
     healthInFlight = false;
     if (healthQueued) { healthQueued = false; loadHealth(); }
-    else if (nextDelay != null) healthTimer = setTimeout(loadHealth, nextDelay);
+    else if (nextDelay != null && !quitting) healthTimer = setTimeout(loadHealth, nextDelay);
   }
 }
 async function loadModels() {
@@ -1764,7 +1791,7 @@ specColorMq.addEventListener("change", () => { buildSpecTheme(); drawSpecBars(Bo
 // in corso o in avvio, scheda visibile. In tutti gli altri casi lo stream viene chiuso subito (spia del microfono spenta).
 const preview = { stream: null, ctx: null, timer: null, gen: 0, device: null };
 function previewWanted() {
-  return !booting && $("preview").checked && $("listenOpts").open && !recording && !ui.starting && !ui.flushing
+  return !booting && !quitting && $("preview").checked && $("listenOpts").open && !recording && !ui.starting && !ui.flushing
          && document.visibilityState === "visible" && !!navigator.mediaDevices?.getUserMedia;
 }
 function stopPreview() {
@@ -1841,7 +1868,7 @@ function sendConfig() {
     ws.send(JSON.stringify({ type: "config", language: $("lang").value, rms_threshold: thrRms(), initial_prompt: $("prompt").value }));
 }
 async function start() {
-  if (recording || ui.starting || ui.flushing || ws || unloading) return;
+  if (recording || ui.starting || ui.flushing || ws || unloading || quitting) return;
   if (!navigator.mediaDevices?.getUserMedia) { fail("This browser does not support microphone access (requires http://localhost or https)."); return; }
   const gen = ++wsGen;
   clearTimeout(autoStart.timer); autoStart.timer = null;
@@ -1929,7 +1956,7 @@ async function start() {
       fail(m.message);
     } else if (m.type === "flushed") {
       sock.close(1000);
-      if (sessionNew && $("auto").checked && canRewrite()) rewrite({ auto: true });
+      if (!quitting && sessionNew && $("auto").checked && canRewrite()) rewrite({ auto: true });
     }
   };
   sock.onerror = () => {
@@ -2023,7 +2050,8 @@ try {
     sessionChan.onmessage = (ev) => {
       const m = ev.data;
       if (!m || m.tabId === tabId) return;
-      if (m.type === "probe" && (recording || ui.starting)) broadcastSession("active");
+      if (m.type === "quit") showStopped();  // Pensieve spento da un'altra scheda
+      else if (m.type === "probe" && (recording || ui.starting)) broadcastSession("active");
       else if (m.type === "claim" || m.type === "active") {
         autoStart.armed = false; clearTimeout(autoStart.timer); autoStart.timer = null;
       }
@@ -2040,7 +2068,7 @@ function scheduleAutoStartRetry() {
   autoStart.timer = setTimeout(() => { autoStart.timer = null; maybeAutoStart(); }, delay);
 }
 function maybeAutoStart() {
-  if (booting || unloading || !autoStart.armed || autoStart.timer || document.visibilityState !== "visible") return;
+  if (booting || unloading || quitting || !autoStart.armed || autoStart.timer || document.visibilityState !== "visible") return;
   if (recording || ws || ui.starting || ui.flushing || $("toggle").disabled) return;
   if (!navigator.mediaDevices?.getUserMedia) { autoStart.armed = false; return; }
   autoStart.armed = false;  // un solo tentativo; ws/ui.starting impediscono connessioni doppie
@@ -2293,7 +2321,7 @@ document.addEventListener("click", (e) => { if (!$("keys").hidden && !e.target.c
 
 let spaceHandled = false;
 document.addEventListener("keydown", (e) => {
-  if (booting || e.isComposing || e.defaultPrevented) return;
+  if (booting || quitting || e.isComposing || e.defaultPrevented) return;
   const typing = isTextField(e.target);
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -2421,7 +2449,7 @@ function handleLogEntry(e) {
   }
 }
 function connectLogs() {
-  if (logState.es) return;
+  if (logState.es || quitting) return;
   clearInterval(logState.pollTimer); logState.pollTimer = null;
   clearTimeout(logState.retryTimer);
   setLogConn("busy", "connecting…");
@@ -2444,7 +2472,7 @@ function connectLogs() {
 }
 // Finché lo stream non è mai stato aperto basta un controllo leggero per il contatore di avvisi ed errori.
 async function pollLogUnread() {
-  if (logState.es) return;
+  if (logState.es || quitting) return;
   try {
     const r = await api("/api/logs/recent?level=WARN");
     const fresh = r.entries.filter(e => isUnseen(r.boot, e.id));
@@ -2470,6 +2498,84 @@ $("logPanel").addEventListener("toggle", () => {
   if ($("logPanel").open) { connectLogs(); markLogSeen(); requestAnimationFrame(logScrollToEnd); }
 });
 document.addEventListener("visibilitychange", () => { if (logPanelVisible()) markLogSeen(); });
+
+// ---------------- chiusura di Pensieve ----------------
+// Due passaggi: il primo clic arma il pulsante per 4 s, il secondo spegne. Il doppio clic involontario non conta.
+const QUIT_ARM_MS = 4000, QUIT_DOUBLE_CLICK_MS = 400, QUIT_FLUSH_MS = 5000, QUIT_WAIT_MS = 15000;
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let quitArmedAt = 0, quitArmTimer = null;
+function setQuitArmed(on) {
+  clearTimeout(quitArmTimer);
+  quitArmedAt = on ? performance.now() : 0;
+  $("quitBtn").classList.toggle("armed", on);
+  setText($("quitBtn"), on ? "Confirm quit" : "Quit");
+  if (on) quitArmTimer = setTimeout(() => setQuitArmed(false), QUIT_ARM_MS);
+}
+function setQuitScreen(status, detail, busy) {
+  $("quitScreen").hidden = false; $("quitBar").hidden = !busy;
+  document.querySelector("main").inert = true;
+  setText($("quitStatus"), status); setText($("quitDetail"), detail);
+}
+// Ferma tutto ciò che nella pagina parla col server o usa il microfono.
+function disconnectAll() {
+  quitting = true;
+  autoStart.armed = false; autoStart.userStopped = true;
+  clearTimeout(autoStart.timer); autoStart.timer = null;
+  clearTimeout(healthTimer); healthTimer = null;
+  clearTimeout(logState.retryTimer);
+  if (logState.es) { logState.es.close(); logState.es = null; setLogConn("", "disconnected"); }
+  if (rewriteCtl) rewriteCtl.abort();
+  stopPreview();
+  for (const t of [...$("toasts").children]) dismissToast(t);
+}
+function showStopped() {
+  disconnectAll(); cleanup();
+  document.title = "Pensieve stopped";
+  setQuitScreen("Pensieve stopped", "You can close this tab. Your transcript is kept in this browser; to continue, start Pensieve again and reload the page.", false);
+}
+// Vero quando il server non risponde più; una risposta qualsiasi significa che è ancora attivo.
+async function serverGone(timeoutMs) {
+  const end = performance.now() + timeoutMs;
+  do {
+    try { await fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(2000) }); } catch { return true; }
+    await sleep(300);
+  } while (performance.now() < end);
+  return false;
+}
+async function quitPensieve() {
+  if (quitting) return;
+  setQuitArmed(false);
+  const wasRecording = recording;
+  disconnectAll();
+  setQuitScreen("Stopping Pensieve…", wasRecording || ui.flushing ? "Transcribing the last segment" : "Shutting down the server", true);
+  $("quitCard").focus();
+  // Microfono spento subito; le ultime parole hanno qualche secondo per arrivare, poi /ws si chiude comunque.
+  if (recording) stop();
+  for (const end = performance.now() + QUIT_FLUSH_MS; ui.flushing && ws && performance.now() < end;) await sleep(50);
+  cleanup();
+  setText($("quitDetail"), "Shutting down the server");
+  let error = null;
+  try { await api("/api/shutdown", { method: "POST", signal: AbortSignal.timeout(5000) }); broadcastSession("quit"); }
+  catch (e) { error = e; }
+  // Dopo un errore basta una verifica: se il server non c'è già più, è comunque fermo.
+  if (await serverGone(error ? 0 : QUIT_WAIT_MS)) { showStopped(); return; }
+  quitting = false;
+  $("quitScreen").hidden = true; document.querySelector("main").inert = false;
+  fail("Could not stop Pensieve: " + (error ? error.message : "the server is still running. Close its terminal window."));
+  loadHealth(); syncPreview();
+  if ($("logPanel").open) connectLogs();
+  $("quitBtn").focus();
+}
+$("quitBtn").onclick = () => {
+  if (!quitArmedAt) setQuitArmed(true);
+  else if (performance.now() - quitArmedAt >= QUIT_DOUBLE_CLICK_MS) quitPensieve();
+};
+// Invio tenuto premuto ripete il clic: non deve valere come conferma.
+$("quitBtn").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
+  else if (e.key === "Escape" && quitArmedAt) { e.preventDefault(); setQuitArmed(false); }
+});
+$("quitBtn").addEventListener("blur", () => setQuitArmed(false));
 
 // ---------------- avvio ----------------
 setLogLevel(store.get("logLevel", "ALL"));

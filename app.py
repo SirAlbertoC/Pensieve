@@ -16,6 +16,7 @@ Servito su http://localhost:8000.
 - POST /api/obsidian/save      scrive la nota .md nel vault Obsidian locale
 - GET  /api/logs/recent  ultime righe di log (query: level=ALL|INFO|WARN|ERROR, limit, after) — solo da localhost
 - GET  /api/logs/stream  log in tempo reale via Server-Sent Events (riprende da Last-Event-ID) — solo da localhost
+- POST /api/shutdown     ferma il lavoro in corso e spegne il server (pulsante "Quit") — solo da localhost
 
 Avvio:    python app.py --port 8000 --model large-v3-turbo --language it
 LLM:      variabili d'ambiente LLM_BASE_URL (default http://localhost:11434), LLM_MODEL (default qwen2.5:7b)
@@ -57,6 +58,10 @@ MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 MAX_WS_CHUNK_BYTES = 4 * SAMPLE_RATE * 2  # al massimo 2 s di audio per messaggio
 MAX_PROMPT_CHARS = 800  # Whisper usa al massimo ~224 token di prompt
 MAX_REWRITE_CHARS = 20000
+# Spegnimento dall'interfaccia: breve attesa perché la risposta HTTP arrivi al browser, poi un limite massimo
+# oltre il quale si esce comunque (una riscrittura LLM o un download possono bloccare un thread per minuti).
+SHUTDOWN_DELAY_SECONDS = 0.3
+SHUTDOWN_TIMEOUT_SECONDS = 10.0
 VAD_PARAMETERS = {"min_silence_duration_ms": 400, "speech_pad_ms": 250}
 # Anteprime live: prima bozza dopo PARTIAL_FIRST_SECONDS di segmento aperto, poi al massimo una ogni
 # PARTIAL_EVERY_SECONDS di audio nuovo, e solo se il modello è libero (i segmenti finali hanno sempre la precedenza).
@@ -1389,6 +1394,11 @@ def save_note_file(vault: Path, folder: Path, filename: str, markdown: str) -> P
 # Applicazione web
 # --------------------------------------------------------------------------- #
 ENGINE: Engine | None = None
+SERVER: ExitAwareServer | None = None  # impostato da main(); None se avviato con "uvicorn app:app"
+
+
+def shutting_down() -> bool:
+    return SERVER is not None and SERVER.shutdown_requested
 
 
 def get_engine(require_ready: bool = False) -> Engine:
@@ -1524,6 +1534,31 @@ async def logs_stream(request: Request, last_event_id: str | None = Header(defau
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"})
+
+
+def check_shutdown_access(request: Request) -> None:
+    """Come per i log, ma più stretto: client e Host devono essere entrambi loopback e l'Origin, se presente,
+    deve essere la pagina stessa (un altro sito aperto nel browser non può spegnere il server)."""
+    client = request.client.host if request.client else None
+    host = request.headers.get("host", "")
+    try:
+        hostname = urllib.parse.urlsplit("//" + host).hostname
+    except ValueError:
+        hostname = None
+    if not _is_loopback(client) or not _is_loopback(hostname):
+        raise HTTPException(status_code=403, detail="Pensieve can only be stopped from the local machine.")
+    origin = request.headers.get("origin")
+    if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host.lower():
+        raise HTTPException(status_code=403, detail="Request from another origin rejected.")
+
+
+@app.post("/api/shutdown")
+async def shutdown(request: Request):
+    check_shutdown_access(request)
+    if SERVER is None:
+        raise HTTPException(status_code=503, detail="Shutdown is only available when started with: python app.py")
+    SERVER.request_shutdown()
+    return {"status": "stopping"}
 
 
 @app.get("/")
@@ -1788,6 +1823,8 @@ async def ws_stream(ws: WebSocket):
             if item is None:
                 break
             kind, audio, offset, uid = item
+            if shutting_down():
+                continue  # spegnimento: si scarta la coda, finisce solo la trascrizione già in corso
             if kind == "flushed":
                 await send({"type": "flushed"})
                 continue
@@ -2032,6 +2069,7 @@ class ExitAwareServer(uvicorn.Server):
     def __init__(self, config: uvicorn.Config, on_started=None) -> None:
         super().__init__(config)
         self._on_started = on_started
+        self.shutdown_requested = False
 
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets=sockets)
@@ -2041,6 +2079,57 @@ class ExitAwareServer(uvicorn.Server):
     def handle_exit(self, sig, frame) -> None:
         LOG_BROADCASTER.closed = True
         super().handle_exit(sig, frame)
+
+    def request_shutdown(self) -> None:
+        """Spegnimento da /api/shutdown (va chiamato dal loop del server). Ripeterlo non ha effetto."""
+        if self.shutdown_requested:
+            return
+        self.shutdown_requested = True
+        log.info("Shutdown requested from the interface.")
+        asyncio.get_running_loop().call_later(SHUTDOWN_DELAY_SECONDS, self._begin_shutdown)
+        watchdog = threading.Timer(SHUTDOWN_DELAY_SECONDS + SHUTDOWN_TIMEOUT_SECONDS, self._force_exit)
+        watchdog.name, watchdog.daemon = "shutdown-watchdog", True
+        watchdog.start()
+
+    def _begin_shutdown(self) -> None:
+        LOG_BROADCASTER.closed = True
+        self.should_exit = True
+
+    @staticmethod
+    def _force_exit() -> None:
+        log.warning("Work still running after %.0f s: exiting anyway.", SHUTDOWN_TIMEOUT_SECONDS)
+        exit_process()
+
+
+def release_console() -> None:
+    """Windows: stacca il processo dalla sua console, se ne ha una visibile. La finestra si chiude da sola quando
+    esce l'ultimo processo collegato: con WHISPER.bat basta uscire con codice 0. Una shell interattiva da cui è
+    stato lanciato "python app.py" resta aperta di proposito: chiuderla ucciderebbe la sessione dell'utente,
+    e per lo stesso motivo non si termina mai il processo padre."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+        if kernel32.GetConsoleWindow():  # NULL se non c'è console o è nascosta (WhisperTray)
+            kernel32.FreeConsole()
+    except (OSError, AttributeError):
+        pass  # solo estetica: l'uscita prosegue comunque
+
+
+def exit_process() -> None:
+    """Uscita con codice 0 dopo /api/shutdown. os._exit termina anche i thread rimasti (model-loader a metà
+    caricamento, chiamate LLM) e salta i distruttori CUDA, che a fine interprete possono cambiare il codice."""
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    release_console()
+    os._exit(0)
 
 
 def _close_sockets(sockets: list[socket.socket]) -> None:
@@ -2052,7 +2141,7 @@ def _close_sockets(sockets: list[socket.socket]) -> None:
 
 
 def main() -> None:
-    global ENGINE
+    global ENGINE, SERVER
     settings = parse_args()
     sockets = open_listen_sockets("127.0.0.1" if settings.host == "localhost" else settings.host, settings.port)
 
@@ -2106,6 +2195,7 @@ def main() -> None:
         threading.Thread(target=_startup_load, name="model-loader", daemon=True).start()
 
     server = ExitAwareServer(config, on_started=_start_loader)
+    SERVER = server
     try:
         server.run(sockets=sockets)
     except KeyboardInterrupt:
@@ -2115,6 +2205,9 @@ def main() -> None:
         sys.exit(1)
     finally:
         _close_sockets(sockets)
+    if server.shutdown_requested:
+        log.info("Pensieve stopped.")
+        exit_process()
     if startup_exit_code:
         sys.exit(startup_exit_code)
     log.info("Pensieve stopped.")
