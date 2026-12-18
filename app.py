@@ -980,6 +980,106 @@ STYLES: dict[str, dict] = {
     },
 }
 
+# Le istruzioni in italiano (e i titoli "Punti chiave" / "Azioni") spingono i modelli piccoli a rispondere in italiano
+# anche se la trascrizione è in un'altra lingua. Per Nota e Punti chiave, se la trascrizione non è in italiano, si usano
+# queste istruzioni con i titoli già tradotti e la lingua di risposta indicata alla fine. Fedele e Pulizia non cambiano.
+FOREIGN_INSTRUCTIONS: dict[str, str] = {
+    "nota": (
+        "STILE: NOTA (CLEAR NOTE).\n"
+        "- Reorganize the stream of thoughts into flowing, well-connected paragraphs, grouping related ideas even if "
+        "they were said at different moments.\n"
+        "- You may rephrase sentences for clarity and add connectives; drop fillers and repetitions. When the speaker "
+        "corrects themselves, keep only the corrected version.\n"
+        "- Keep the first person and the speaker's point of view.\n"
+        "- Every piece of information must stay; add no new information, examples, conclusions or advice.\n"
+        "- Paragraphs of text only: no headings and no lists."
+    ),
+    "punti": (
+        "STILE: PUNTI (KEY POINTS AND ACTIONS), in Markdown, with this structure:\n"
+        "# Short title (at most 8 words, based only on what is said)\n\n"
+        "## {points}\n- one bullet per idea, in logical order, short sentences\n\n"
+        "## {actions}\n- [ ] one action per line\n\n"
+        "- Include the \"{actions}\" section only if the speaker explicitly mentions things to do, tasks, deadlines or "
+        "decisions; do not turn anything else into an action. If there are none, omit the section.\n"
+        "- When the speaker corrects themselves, keep only the corrected version.\n"
+        "- Report names, numbers, dates and deadlines exactly."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class RewriteLanguage:
+    points: str          # titolo della sezione "Punti chiave"
+    actions: str         # titolo della sezione "Azioni"
+    directive: str       # ultima riga del prompt, nella lingua di risposta
+    words: frozenset     # parole frequenti, per riconoscere la lingua del testo
+
+
+REWRITE_LANGUAGES: dict[str, RewriteLanguage] = {
+    "it": RewriteLanguage("Punti chiave", "Azioni", "Scrivi tutta la risposta in italiano.", frozenset(
+        "il lo la i gli le un uno una di del dello della dei delle da dal dalla a al alla alle in nel nella "
+        "sul sulla con per tra e ed o ma se che chi non più è sono ho ha hai abbiamo hanno io mi ci si lui "
+        "lei noi questo questa anche poi come quando dopo prima perché quindi allora cioè devo deve dobbiamo "
+        "entro domani oggi".split())),
+    "en": RewriteLanguage("Key points", "Actions", "Write the entire answer in English.", frozenset(
+        "the a an of to and or is are was were be i we you he she it they my our your this that these those "
+        "have has had will would can should must need for from on in at by with not but if so then as about "
+        "after before when because there tomorrow today".split())),
+    "es": RewriteLanguage("Puntos clave", "Acciones", "Escribe toda la respuesta en español.", frozenset(
+        "el la los las un una unos de del a al en con por para sin y o pero si que quien no más es son está "
+        "están he ha tengo tiene tenemos hay yo me se nos su mi este esta esto también muy como cuando "
+        "después antes porque entonces mañana hoy".split())),
+    "fr": RewriteLanguage("Points clés", "Actions", "Rédige toute la réponse en français.", frozenset(
+        "le la les un une des du de au aux à en dans sur avec pour par sans et ou mais si que qui ne pas plus "
+        "est sont suis ai a avons ont je j'ai il elle on nous vous se ce cette c'est mon ma aussi très comme "
+        "quand après avant parce donc alors dois doit demain".split())),
+    "de": RewriteLanguage("Kernpunkte", "Aufgaben", "Schreibe die gesamte Antwort auf Deutsch.", frozenset(
+        "der die das den dem des ein eine einen einem und oder aber wenn dass nicht kein ist sind war habe "
+        "hat haben wird werden ich wir sie er es mich mir uns mein mit für auf von zu zum zur bis bei nach "
+        "vor im in am an auch noch sehr dann weil also muss müssen morgen heute".split())),
+    "pt": RewriteLanguage("Pontos principais", "Ações", "Escreve toda a resposta em português.", frozenset(
+        "o a os as um uma de do da dos das em no na nos nas ao com por para sem e ou mas se que quem não mais "
+        "é são está estão tenho tem temos há eu me nós meu minha este esta isto isso também muito como quando "
+        "depois antes porque então até amanhã hoje".split())),
+}
+
+
+def detect_rewrite_language(text: str) -> str | None:
+    """Lingua della trascrizione, stimata dalle parole frequenti. La pagina invia solo il testo, e una sessione può
+    contenere segmenti in lingue diverse: conta quella prevalente. None se incerta (testo breve o lingua non in elenco):
+    meglio un'istruzione generica che tradurre la nota nella lingua sbagliata, perciò servono almeno 2 parole diverse,
+    il 20% del testo e un distacco netto (l'olandese, per esempio, condivide "de" con lo spagnolo)."""
+    words = re.findall(r"[^\W\d_]+(?:'[^\W\d_]+)?", text.lower().replace("\u2019", "'"))
+    scores = []
+    for code, lang in REWRITE_LANGUAGES.items():
+        hits = [w for w in words if w in lang.words]
+        scores.append((len(hits), len(set(hits)), code))
+    scores.sort(reverse=True)
+    (best, distinct, code), (second, _, _) = scores[0], scores[1]
+    if len(words) < 8 and best and not second:  # frase brevissima ("Comprare latte domani"): basta una parola univoca
+        return code
+    return code if distinct >= 2 and best >= 0.2 * len(words) and best >= 1.3 * second else None
+
+
+def style_instructions(style_id: str, text: str, language: str | None = None) -> str:
+    """Istruzioni dello stile nella lingua adatta. `language` (codice, es. "en") prevale sul riconoscimento dal testo."""
+    if style_id not in FOREIGN_INSTRUCTIONS:
+        return STYLES[style_id]["instructions"]
+    code = (language or "").split("-")[0]
+    if not code or code == "auto":
+        code = detect_rewrite_language(text) or ""
+    if code == "it":
+        return STYLES[style_id]["instructions"]
+    lang = REWRITE_LANGUAGES.get(code)
+    if lang is None:
+        directive = "Write the entire answer, headings included, in the same language as the transcript. Do not translate it."
+        if code:
+            directive += f" The transcript language code is \"{code}\"."
+        points, actions = "Key points", "Actions"
+    else:
+        directive, points, actions = lang.directive, lang.points, lang.actions
+    return FOREIGN_INSTRUCTIONS[style_id].format(points=points, actions=actions) + "\n\n" + directive
+
 
 class LLMError(Exception):
     def __init__(self, status: int, message: str):
@@ -1100,7 +1200,7 @@ def faithful_format(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
-def rewrite_text(text: str, style_id: str, model: str | None = None) -> dict:
+def rewrite_text(text: str, style_id: str, model: str | None = None, language: str | None = None) -> dict:
     model = model or LLM_MODEL
     style = STYLES[style_id]
     t0 = time.perf_counter()
@@ -1119,7 +1219,7 @@ def rewrite_text(text: str, style_id: str, model: str | None = None) -> dict:
         "temperature": style["temperature"],
         "stream": False,
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + style["instructions"]},
+            {"role": "system", "content": SYSTEM_PROMPT + "\n\n" + style_instructions(style_id, text, language)},
             {"role": "user", "content": f"<trascrizione>\n{text}\n</trascrizione>"},
         ],
     }
@@ -1690,6 +1790,7 @@ async def rewrite(request: Request):
     text = str(data.get("text") or "").strip()
     style = str(data.get("style") or "pulizia").strip()
     model = str(data.get("model") or LLM_MODEL).strip()
+    language = str(data.get("language") or "").strip().lower()  # facoltativa: se manca si riconosce dal testo
     if not text:
         raise HTTPException(status_code=400, detail="No text to rewrite: record or transcribe something first.")
     if len(text) > MAX_REWRITE_CHARS:
@@ -1698,9 +1799,11 @@ async def rewrite(request: Request):
         raise HTTPException(status_code=400, detail=f"Unknown style: '{style}'. Available: {', '.join(STYLES)}")
     if not LLM_MODEL_RE.match(model):
         raise HTTPException(status_code=400, detail=f"Invalid LLM model name: '{model[:100]}'")
+    if language and not _LANG_RE.match(language):
+        raise HTTPException(status_code=400, detail=f"Invalid language code: '{language[:20]}'")
     log.info("Rewrite: style=%s, %d characters, LLM model=%s", style, len(text), model)
     try:
-        result = await asyncio.to_thread(rewrite_text, text, style, model)
+        result = await asyncio.to_thread(rewrite_text, text, style, model, language)
     except LLMError as exc:
         log.warning("Rewrite failed (%d): %s", exc.status, exc.message)
         raise HTTPException(status_code=exc.status, detail=exc.message)

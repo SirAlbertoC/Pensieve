@@ -191,6 +191,9 @@ development machine. The active device and type are shown at the top of the page
   `whisper_server.log` (git-ignored). Remove it before sharing logs.
 - **Italian leftovers.** The UI is in English, but `WHISPER.bat`, `verify.py`, code comments, the LLM prompts and the
   headings in exported notes are still Italian. Italian is also the most tested language.
+- **8 GB GPUs are tight.** With `qwen2.5:7b` loaded next to `large-v3-turbo`, video memory can run out: live
+  transcription slows down and the first words can take many seconds to appear. Ollama keeps a model loaded for about
+  5 minutes after a rewrite. Run `ollama stop qwen2.5:7b` before recording, or use a smaller model.
 - **LLM rewrites can be wrong.** The prompt forbids inventing facts, but a small local model can still drop or change
   details. The verbatim transcript is always kept next to the rewrite.
 - Whisper can invent phrases on silence. Common ones are filtered, so a genuine short "thanks for watching" may be
@@ -216,7 +219,7 @@ Ideas, not promises:
 | POST | `/api/transcribe?language=en&initial_prompt=...` | body = raw audio file bytes (max 100 MB) |
 | GET | `/api/styles` | rewrite styles |
 | GET | `/api/llm/status` | LLM reachability and installed models |
-| POST | `/api/rewrite` | `{"text", "style": "fedele\|pulizia\|nota\|punti", "model"?}` |
+| POST | `/api/rewrite` | `{"text", "style": "fedele\|pulizia\|nota\|punti", "model"?, "language"?}` (language is detected from the text if omitted) |
 | GET | `/api/obsidian/config` | vault defaults |
 | POST | `/api/obsidian/markdown` | builds a note without saving it |
 | POST | `/api/obsidian/save` | writes a note into the vault |
