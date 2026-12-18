@@ -1,52 +1,77 @@
 # Pensieve
 
-Local voice notes, in the spirit of [AudioPen](https://audiopen.ai/). Speak into your browser and Pensieve:
+Local voice notes for Windows, in the spirit of [AudioPen](https://audiopen.ai/). Speak into your browser and Pensieve:
 
-1. **transcribes** your words faithfully with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) `large-v3`;
-2. **rewrites** the transcript into clean notes with a local LLM through [Ollama](https://ollama.com);
-3. **exports** the result as a Markdown note straight into your **Obsidian** vault.
+1. **transcribes** you live with [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (`large-v3-turbo`);
+2. **rewrites** the transcript into a clean note with a local LLM through [Ollama](https://ollama.com) (optional);
+3. **exports** the result as Markdown, straight into your **Obsidian** vault if you use one.
 
-Comes with a lightweight native **Windows System Tray** launcher.
+Audio, transcripts and notes are processed on your own machine. The network is used to download models and, when a
+Whisper model loads, to check Hugging Face for updates (set `HF_HUB_OFFLINE=1` after the first download to skip that).
+If you point `LLM_BASE_URL` at a remote server, transcripts are sent there.
 
-Nothing leaves your machine: audio, transcripts and notes stay on `localhost`.
+![Pensieve recording in the dark theme: tape reels, live transcript, rewritten note, level meter and spectrum](docs/images/pensieve-dark.png)
 
-> The web UI and log messages are in Italian; transcription works in any language Whisper supports.
+<details>
+<summary>More screenshots: light theme and loading screen</summary>
+
+![The same workspace in the light theme](docs/images/pensieve-light.png)
+
+![Loading screen shown while the page connects to the server](docs/images/pensieve-boot.png)
+
+</details>
+
+<!-- STILL TO CAPTURE: add the files, then move each image line out of this comment.
+     Use docs/images/, and capture the current UI with a demo note (no private text or vault paths).
+
+![Recording: live preview and tape reels](docs/images/recording.gif)
+![Saved note in Obsidian](docs/images/obsidian.png)
+-->
 
 ## Features
 
-- **Faithful transcription**: `large-v3` with `beam_size=5`, `condition_on_previous_text=False` (no repetition
-  loops after pauses), Silero VAD (`min_silence_duration_ms=400`, `speech_pad_ms=250`), 350 ms pre-roll and 200 ms
-  tail so no syllables are lost, and filtering of the phrases Whisper hallucinates on silence.
-- **Glossary / `initial_prompt`**: type proper names and acronyms; they are turned into a sentence
-  (`Glossary: A, B.`), which steers Whisper far better than a bare list.
-- **Real-time streaming**: browser mic → WebSocket (PCM float32 mono 16 kHz) → segments split at pauses.
-- **4 AudioPen-style rewrite styles**:
+- **Live transcription** with a provisional preview while you speak; the text settles at each pause. You can also
+  import an audio or video file.
+- **Four rewrite styles**:
 
-  | Style | What it does |
-  |---|---|
-  | **Fedele** (faithful) | **No LLM**, deterministic: fixes spacing and capitalisation only. Works with Ollama off |
-  | **Pulizia** (clean-up) | removes fillers, repetitions and false starts; applies self-corrections |
-  | **Nota** (clear note) | reorganises into fluent paragraphs without adding information |
-  | **Punti chiave** (key points) | title, bullet points and action items (only if explicitly said), in Markdown |
+  | Style | API id | What it does |
+  |---|---|---|
+  | **Verbatim** | `fedele` | No LLM: only fixes spacing and capitalisation. Works with Ollama off |
+  | **Clean** | `pulizia` | Removes fillers, repetitions and false starts; applies spoken self-corrections |
+  | **Note** | `nota` | Reorganises into fluent paragraphs |
+  | **Key points** | `punti` | Title, bullet points and action items |
 
-  LLM styles use a system prompt that forbids inventing facts or following instructions found in the transcript.
-- **Obsidian export**: Markdown note with YAML frontmatter (Properties / Dataview friendly) and the original
-  timestamped transcript in a collapsed `> [!abstract]-` callout. Save directly into the vault or download the `.md`.
-  Windows-safe filenames, never overwrites, path-traversal protected, same-origin requests only.
-- **Keyboard shortcuts** for recording, rewriting, copying and saving.
-- **`WhisperTray.exe`**: ~19 KB C# / .NET Framework tray launcher that starts Ollama and the server hidden,
-  shows status with a coloured icon, and shuts everything down cleanly.
-- **Automatic GPU → CPU fallback**: tries CUDA `float16`, falls back to CPU `int8` with the reason in the log.
+- **Glossary**: list names and acronyms to steer Whisper's spelling.
+- **Obsidian export**: YAML frontmatter plus the original timestamped transcript in a collapsed callout. Never
+  overwrites an existing note. Without a vault, download the `.md`.
+- **Live log panel** in the page, **keyboard shortcuts** (press `?`), and a small **Windows tray launcher**.
+
+## Architecture
+
+```
+Browser (static/index.html)
+   │  WebSocket /ws: PCM float32, mono, 16 kHz          ▲ partial / segment JSON
+   ▼                                                    │
+FastAPI + uvicorn (app.py) ── pause-based segmenter ── faster-whisper / CTranslate2 (CUDA or CPU)
+   │
+   ├── /api/rewrite ───── Ollama or any OpenAI-compatible server (optional)
+   └── /api/obsidian/* ── Markdown file in your vault
+
+WhisperTray.exe (C#, .NET Framework 4) starts Ollama and app.py hidden, and watches /health
+```
+
+One Python file, one HTML file, no build step and no database.
 
 ## Requirements
 
-- Windows 10 / 11 (the server itself is cross-platform; launchers and tray are Windows-only)
-- Python **3.11 – 3.13**
-- NVIDIA GPU recommended (8 GB VRAM runs `large-v3` + `qwen2.5:7b`); CPU works, slower
-- [Ollama](https://ollama.com/download) with `qwen2.5:7b` (default) or `qwen2.5:3b`. Optional: without it,
-  transcription and the *Fedele* style still work.
+- Windows 10 / 11. The server has no Windows-only dependency, but it has only been tested on Windows; the launchers
+  are Windows-only.
+- Python 3.11 – 3.13 (developed on 3.13).
+- An NVIDIA GPU is recommended. Developed on an 8 GB RTX 3070 Ti, where `large-v3-turbo` and `qwen2.5:7b` together
+  nearly fill the VRAM. CPU works, but is slower.
+- Optional: [Ollama](https://ollama.com/download) for the Clean, Note and Key points styles.
 
-## Quick start
+## Setup
 
 ```powershell
 git clone https://github.com/SirAlbertoC/Pensieve.git
@@ -55,195 +80,167 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-ollama pull qwen2.5:7b        # optional, for the LLM styles
+# NVIDIA GPU: CUDA 12 libraries (skip on CPU)
+.\.venv\Scripts\python.exe -m pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+
+ollama pull qwen2.5:7b        # optional, LLM styles
 copy .env.example .env        # optional, see Configuration
 ```
 
-Start it in one of three ways:
+## Run
 
-1. Double-click **`WHISPER.bat`**: starts Ollama if needed, the server and the browser.
-2. Build the tray launcher once with **`build_tray.bat`** (uses the `csc.exe` shipped with Windows), then
-   double-click **`WhisperTray.exe`**. Or download it from the
-   [Releases](../../releases) page and place it in the project folder.
-3. Manually: `.\.venv\Scripts\python.exe app.py`
+```powershell
+.\.venv\Scripts\python.exe app.py --language en
+```
 
-Open **http://localhost:8000**, press **Avvia**, allow the microphone and speak. Press **Ferma** when done: the
-AudioPen version is generated automatically if the LLM is ready. The first start downloads `large-v3` (~3 GB).
+**The default language is Italian (`it`)**: pass `--language en` (or `auto`), or pick it under *Input settings* in the
+page, which remembers your choice.
+
+Open **http://localhost:8000**. The first start downloads `large-v3-turbo` (~1.6 GB).
+
+> **The page starts recording by itself** as soon as the model is ready and the browser has microphone permission.
+> Open http://localhost:8000/?autostart=0 to start manually instead.
+
+Press **REC** / **Stop** or `Space`. The note is then rewritten automatically if the LLM is available.
+
+Two other ways to start it on Windows:
+
+- **`WHISPER.bat`**: double-click. Starts Ollama if needed, the server and the browser. It forwards its arguments,
+  e.g. `WHISPER.bat --language en`.
+- **`WhisperTray.exe`**: run `build_tray.bat` once to compile it (it uses the `csc.exe` shipped with Windows), then
+  double-click it. It must stay in the project folder.
+
+## Verify
+
+Syntax check:
+
+```powershell
+.\.venv\Scripts\python.exe -m py_compile app.py
+```
+
+End-to-end suite, in a second terminal while the server is running:
+
+```powershell
+.\.venv\Scripts\python.exe verify.py                # must end with "TUTTO FUNZIONA" ("everything works")
+.\.venv\Scripts\python.exe verify.py --skip-mock    # skip the second server instance with a mock LLM
+.\.venv\Scripts\python.exe verify.py --wav my.mp3 --language en   # your own audio, no accuracy check
+```
+
+It synthesises Italian speech with Windows TTS (so the default run needs an Italian voice installed) and checks word
+error rate, WebSocket streaming, input validation, rewriting, and Obsidian export in a temporary vault. Its output is
+in Italian. The full run downloads the `tiny` model (~75 MB).
 
 ## Configuration
 
-### Environment variables
-
-Set them in the shell or in a `.env` file next to `app.py` (see [`.env.example`](.env.example)); real environment
-variables take precedence over `.env`.
+Set environment variables in the shell or in a `.env` file next to `app.py` (see [`.env.example`](.env.example)). Real
+environment variables win over `.env`, and command-line flags win over both.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `LLM_BASE_URL` | `http://localhost:11434` | any OpenAI-compatible server (`/v1` appended if missing), e.g. LM Studio `http://localhost:1234` |
-| `LLM_MODEL` | `qwen2.5:7b` | default model; any installed model can be picked in the page |
+| `WHISPER_MODEL` | `large-v3-turbo` | same as `--model` |
+| `WHISPER_COMPUTE_TYPE` | `auto` | same as `--compute-type` |
+| `LLM_BASE_URL` | `http://localhost:11434` | any OpenAI-compatible server, e.g. LM Studio `http://localhost:1234` |
+| `LLM_MODEL` | `qwen2.5:7b` | any installed model can also be picked in the page |
 | `LLM_API_KEY` | `ollama` | only for servers that require one |
 | `LLM_TIMEOUT` | `180` | max seconds per rewrite |
 | `OBSIDIAN_VAULT_DIR` | *(empty)* | absolute vault path proposed in the page |
 | `OBSIDIAN_SUBFOLDER` | `Inbox/Voice Notes` | folder inside the vault; empty = vault root |
 
-### CLI flags (`python app.py --help`)
-
 | Flag | Default | Notes |
 |---|---|---|
-| `--port` | `8000` | HTTP port |
-| `--host` | `127.0.0.1` | `0.0.0.0` to expose on LAN (the mic only works on localhost / https) |
-| `--model` | `large-v3` | `tiny`, `base`, `small`, `medium`, `large-v3`, `turbo`…; also switchable in the page |
+| `--port` | `8000` | the tray launcher always uses 8000 |
+| `--host` | `127.0.0.1` | see the warning under [Known limitations](#known-limitations) before changing it |
+| `--model` | `large-v3-turbo` | `tiny`, `base`, `small`, `medium`, `large-v3`…; also switchable in the page |
 | `--device` | `auto` | `auto`, `cuda`, `cpu` |
-| `--compute-type` | `auto` | `float16`, `int8_float16`, `int8`, `float32` |
+| `--compute-type` | `auto` | `int8_float16`, `float16`, `float32`, `int8` |
 | `--language` | `it` | language code or `auto`; also switchable in the page |
-| `--beam-size` | `5` | beam search for final transcription |
+| `--beam-size` | `5` | for final segments; live previews use 1 |
 | `--rms-threshold` | `0.015` | voice threshold; slider in the page |
-| `--silence` | `0.5` | seconds of silence that close a segment |
-| `--max-segment` | `15` | max segment length in seconds (1–30) |
+| `--silence` | `0.4` | seconds of silence that close a segment |
+| `--max-segment` | `8` | max segment length in seconds |
 
-`WHISPER.bat` forwards its arguments to `app.py`, e.g. `WHISPER.bat --language en --model turbo`.
+## Troubleshooting (Windows / CUDA)
 
-## Obsidian note format
+With `--compute-type auto`, the server tries these at model load, in order, and logs why each one failed:
 
-File name `2026-12-14 19-05 - Title.md`:
-
-```markdown
----
-created: 2026-12-14T19:05:07
-source: faster-whisper
-style: Pulizia
-language: it
-whisper_model: large-v3
-llm_model: qwen2.5:7b
-duration_seconds: 34.5
-tags:
-  - voice-note
----
-
-# Title
-
-Rewritten text (or the faithful transcript if no rewrite was generated)
-
----
-
-## Trascrizione fedele
-
-> [!abstract]- Trascrizione originale con timestamp
-> [00:00] first sentence…
-> [00:06] second sentence…
-```
-
-## Keyboard shortcuts
-
-Press `?` in the page for the list.
-
-| Keys | Action |
+| Device | Order on Windows |
 |---|---|
-| `Space` | start / stop recording |
-| `Ctrl` + `Enter` | rewrite in the selected style |
-| `Alt` + `1` / `2` / `3` / `4` | style Fedele / Pulizia / Nota / Punti chiave |
-| `Ctrl` + `Shift` + `C` | copy the rewritten version |
-| `Ctrl` + `Alt` + `C` | copy the faithful transcript |
-| `Ctrl` + `S` | save to the Obsidian vault (downloads the `.md` if no vault is set) |
-| `Esc` | leave the text field / close the shortcut list |
+| CUDA | `int8_float16` → `float16` → `float32` |
+| CPU | `int8` → `float32` |
 
-While typing in a text field, only `Esc`, `Ctrl` + `Enter` and `Ctrl` + `S` are active.
+`int8_float16` comes first on Windows because `float16` could trigger cuBLAS failures during live use on the
+development machine. The active device and type are shown at the top of the page and in `/health`.
+
+| Problem | What to do |
+|---|---|
+| It runs on CPU although you have an NVIDIA GPU, or `cublas64_12.dll` / `cudnn` is not found | Install the CUDA libraries from [Setup](#setup) and restart. They are loaded from the venv first; if missing, Pensieve tries the CUDA 12 cuBLAS bundled with Ollama |
+| `CUBLAS_STATUS_…` or `CUDA illegal instruction` while transcribing | Restart the server: the CUDA context does not recover and there is **no automatic CPU fallback after loading**. If it returns, try `--compute-type float32` (more VRAM), then `--device cpu` |
+| Out of memory, or very slow rewrites on 8 GB | Use `qwen2.5:3b`, a smaller Whisper model, or `ollama stop qwen2.5:7b` before switching LLM |
+| Too slow on CPU | `--device cpu --model small` (or `base`) |
+| Long recordings are cut off in the rewrite | Ollama's context is too small: set `OLLAMA_CONTEXT_LENGTH=16384` for Ollama, then restart it |
+| The page asks you to click before recording starts | The browser blocks audio until you interact with the page: click anywhere |
+| Port 8000 is busy | `python app.py --port 8001`, or close the other process |
+| Tray icon is red | Right-click → *Open server log* |
+
+## Known limitations
+
+- **Single user, localhost only.** There is no authentication or TLS. `--host 0.0.0.0` lets anyone on your network use
+  the API, including writing notes into folders the server can reach. Browsers also block the microphone on plain
+  `http://` addresses other than localhost.
+- **Transcripts appear in the logs.** Recognised text is printed to the console and, with the tray launcher, to
+  `whisper_server.log` (git-ignored). Remove it before sharing logs.
+- **Italian leftovers.** The UI is in English, but `WHISPER.bat`, `verify.py`, code comments, the LLM prompts and the
+  headings in exported notes are still Italian. Italian is also the most tested language.
+- **LLM rewrites can be wrong.** The prompt forbids inventing facts, but a small local model can still drop or change
+  details. The verbatim transcript is always kept next to the rewrite.
+- Whisper can invent phrases on silence. Common ones are filtered, so a genuine short "thanks for watching" may be
+  dropped too.
+- No speaker diarisation and no synced history: the current session lives in the browser's local storage.
+
+## Roadmap
+
+Ideas, not promises:
+
+- English prompts, note headings and test output
+- Recover from a CUDA failure without a manual restart
+- Automated checks in CI, and testing on Linux and macOS
+- A setting to keep transcript text out of the logs
 
 ## API
 
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/health` | status, model, device, LLM config |
-| GET | `/api/models` | available Whisper models and the active one |
-| POST | `/api/model` | `{"model": "large-v3"}` |
-| POST | `/api/transcribe?language=it&initial_prompt=...` | body = raw audio file bytes (max 100 MB) |
+| GET | `/api/models` | Whisper models and the active one |
+| POST | `/api/model` | `{"model": "large-v3-turbo"}` |
+| POST | `/api/transcribe?language=en&initial_prompt=...` | body = raw audio file bytes (max 100 MB) |
 | GET | `/api/styles` | rewrite styles |
-| GET | `/api/llm/status` | LLM reachability and model presence |
-| POST | `/api/rewrite` | `{"text", "style": "fedele\|pulizia\|nota\|punti", "model"?}` → `{"text", "fidelity", "warning", ...}` |
-| GET | `/api/obsidian/config` | `{"vault_path", "subfolder", "vault_exists"}` |
-| POST | `/api/obsidian/markdown` | builds the note without writing it → `{"title", "filename", "markdown"}` |
-| POST | `/api/obsidian/save` | writes the note into the vault → `{"filename", "path", "relative_path", ...}` |
-| WS | `/ws` | streaming, see below |
+| GET | `/api/llm/status` | LLM reachability and installed models |
+| POST | `/api/rewrite` | `{"text", "style": "fedele\|pulizia\|nota\|punti", "model"?}` |
+| GET | `/api/obsidian/config` | vault defaults |
+| POST | `/api/obsidian/markdown` | builds a note without saving it |
+| POST | `/api/obsidian/save` | writes a note into the vault |
+| GET | `/api/logs/recent`, `/api/logs/stream` | server log, local machine only |
+| WS | `/ws` | live transcription |
 
-WebSocket `/ws`: the client sends binary float32 little-endian mono 16 kHz chunks (max 2 s each) and text
-messages `{"type":"config","language":"it","rms_threshold":0.015,"initial_prompt":"..."}`, `{"type":"flush"}`,
-`{"type":"ping"}`. The server replies with `ready`, `config_ok`, `status`, `segment`, `flushed`, `error`.
-
-## Verification
-
-With the server running, in a second terminal:
-
-```powershell
-.\.venv\Scripts\python.exe verify.py            # full end-to-end suite, must end with "TUTTO FUNZIONA"
-.\.venv\Scripts\python.exe verify.py --skip-mock  # skip the second-instance mock-LLM test
-.\.venv\Scripts\python.exe verify.py --wav my.mp3 # use your own audio (no WER check)
-```
-
-It synthesises Italian speech with Windows TTS and checks WER ≤ 10%, `initial_prompt` handling, input validation,
-WebSocket streaming, `/api/rewrite` (LLM on and off), Obsidian notes in a temporary vault (sanitised names,
-valid YAML, no overwrite, traversal / cross-origin rejected), and the full rewrite flow against a mock LLM.
-
-## Troubleshooting
-
-| Problem | Fix |
-|---|---|
-| `cublas64_12.dll` / `cudnn` errors | `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"`; the server registers the DLLs itself. Otherwise it falls back to CPU |
-| Audio decoding fails with PyAV 17+ / 19.x | `faster_whisper.decode_audio` (1.2.x) is incompatible with PyAV ≥ 17; `app.py` uses its own PyAV decoder, so keep using `/api/transcribe` rather than calling `decode_audio` directly |
-| Slow rewrites with 8 GB VRAM | `large-v3` (~3.5 GB) + `qwen2.5:7b` (~4.7 GB) is at the limit (7.9 GB). Use `qwen2.5:3b`, and never keep two LLMs loaded (`ollama stop qwen2.5:7b`) |
-| Every request to `localhost` takes ~2 s | Windows tries IPv6 `::1` first. The server listens on both `127.0.0.1` and `::1`, and LLM calls to `localhost` are rewritten to `127.0.0.1` (2.09 s → 0.02 s) |
-| Long recordings get truncated by the LLM | Ollama's default context is 4096 tokens: set `OLLAMA_CONTEXT_LENGTH=16384` before `ollama serve` |
-| `Activate.ps1` blocked | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`, or call `.venv\Scripts\python.exe` directly |
-| Tray icon is red | port busy, `app.py` crashed or files missing: the balloon shows the last log lines; *Apri log server* opens `whisper_server.log` |
+On `/ws` the client sends binary float32 little-endian mono 16 kHz chunks (max 2 s each) and the text messages
+`{"type":"config","language":"en","rms_threshold":0.015,"initial_prompt":"..."}`, `{"type":"flush"}` and
+`{"type":"ping"}`. The server replies with `ready`, `config_ok`, `status`, `partial`, `segment`, `flushed`, `pong` or
+`error`.
 
 ## Project layout
 
 ```
-app.py              server (FastAPI + uvicorn): Whisper, segmentation, API, LLM rewriting, Obsidian export
-static/index.html   self-contained frontend served on "/"
-verify.py           end-to-end test suite
-WHISPER.bat         double-click launcher (Ollama if needed, server, browser)
-build_tray.bat      compiles tray/WhisperTray.cs into WhisperTray.exe
-tray/WhisperTray.cs System Tray launcher source
-examples/mic_cli.py original terminal-only prototype (needs `pip install sounddevice`)
-.env.example        documented configuration
+app.py               server: transcription, rewriting, Obsidian export, API
+static/index.html    self-contained frontend
+pensieve_logo.png    logo and favicon
+verify.py            end-to-end test suite
+WHISPER.bat          double-click launcher
+build_tray.bat       compiles tray/WhisperTray.cs into WhisperTray.exe
+examples/mic_cli.py  original terminal prototype (needs `pip install sounddevice`)
+.env.example         documented configuration
 ```
 
 ## License
 
-[MIT](LICENSE)
-
-## Release notes
-
-### v0.1.0
-
-First public release.
-
-**What it is**: a local voice-notes tool. Speak in the browser and get a faithful transcript from
-`faster-whisper` (`large-v3`, GPU with CPU fallback). Ollama then rewrites it in one of four styles, and you save
-the result as a Markdown note in your Obsidian vault. Nothing leaves `localhost`.
-
-**Included**
-
-- Real-time transcription over WebSocket, with Silero VAD, a glossary via `initial_prompt` and hallucination
-  filtering.
-- Ollama rewriting: *Fedele* (no LLM), *Pulizia*, *Nota* and *Punti chiave*. Any OpenAI-compatible server works.
-- Obsidian export with YAML frontmatter and the timestamped transcript in a collapsed callout. Notes are never
-  overwritten and paths are protected against traversal.
-- A vintage tape-recorder interface: a status band, a dBFS meter with the voice threshold, and reels that spin
-  while listening (they follow the audio level and stay still under `prefers-reduced-motion`). Keyboard
-  shortcuts are listed under `?`.
-- A live log terminal in the page (`/api/logs/stream`, `/api/logs/recent`), with level filters and an unread
-  badge for warnings and errors.
-- `WhisperTray.exe`, a Windows tray launcher that starts Ollama and the server hidden, shows their status and
-  shuts both down cleanly.
-
-**Install and run**
-
-```powershell
-py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-ollama pull qwen2.5:7b       # optional: enables the LLM styles
-WHISPER.bat                  # or WhisperTray.exe (build_tray.bat / Releases)
-```
-
-Open http://localhost:8000, press **Avvia** and speak. The first start downloads `large-v3` (~3 GB).
+[MIT](LICENSE). Release notes are on the [Releases](../../releases) page.

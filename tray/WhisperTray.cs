@@ -1,5 +1,5 @@
-// WhisperTray - launcher leggero con icona nella System Tray per faster-whisper (app.py).
-// Compilazione: build_tray.bat (csc.exe incluso in Windows, .NET Framework 4).
+// WhisperTray - lightweight Windows System Tray launcher for Pensieve (app.py).
+// Build: build_tray.bat (uses Windows built-in .NET Framework 4 csc.exe).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -14,7 +14,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: System.Reflection.AssemblyTitle("WhisperTray")]
-[assembly: System.Reflection.AssemblyDescription("Tray launcher per faster-whisper")]
+[assembly: System.Reflection.AssemblyDescription("Windows System Tray launcher for Pensieve")]
 
 namespace WhisperTray
 {
@@ -22,11 +22,24 @@ namespace WhisperTray
 
     internal static class Program
     {
+        internal const string AppName = "Pensieve";
+        internal const int Port = 8000;
         internal const string Url = "http://localhost:8000";
+        internal const string ManualUrl = "http://localhost:8000/?autostart=0";
 
         [STAThread]
         private static void Main()
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object sender, ThreadExceptionEventArgs e)
+            {
+                ShowFatalError(e.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object sender, UnhandledExceptionEventArgs e)
+            {
+                ShowFatalError(e.ExceptionObject as Exception);
+            };
+
             bool created;
             using (Mutex mutex = new Mutex(true, "Local\\WhisperTray.SingleInstance", out created))
             {
@@ -47,28 +60,48 @@ namespace WhisperTray
 
         internal static void OpenBrowser()
         {
+            OpenBrowser(Url);
+        }
+
+        internal static void OpenBrowser(string url)
+        {
             try
             {
-                Process.Start(new ProcessStartInfo(Url) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Impossibile aprire il browser: " + ex.Message, "Faster-Whisper",
+                MessageBox.Show("Unable to open the browser: " + ex.Message, AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private static void ShowFatalError(Exception ex)
+        {
+            try
+            {
+                string detail = ex != null ? ex.Message : "Unknown error";
+                MessageBox.Show("Unexpected error in " + AppName + " tray launcher:\n\n" + detail,
+                    AppName + " - Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception)
+            {
             }
         }
     }
 
     internal sealed class TrayContext : ApplicationContext
     {
-        private const int Port = 8000;
         private const int StartupTimeoutSeconds = 30;
+        private const int ReadyHealthIntervalTicks = 5;
 
         private readonly string baseDir;
         private readonly string pythonExe;
         private readonly string appPy;
         private readonly string logPath;
 
+        private readonly ContextMenuStrip menu;
+        private readonly Font boldMenuFont;
         private readonly NotifyIcon tray;
         private readonly System.Windows.Forms.Timer timer;
         private readonly Icon iconGreen, iconOrange, iconRed;
@@ -79,11 +112,14 @@ namespace WhisperTray
         private readonly object logLock = new object();
         private ServerState state = ServerState.Starting;
         private DateTime startedAt;
+        private int readyTickCount;
+        private bool browserOpened;
         private bool timeoutNotified;
         private bool healthBusy;
-        private bool stopping;   // true durante riavvio/uscita: non segnalare l'uscita del server come errore
+        private bool stopping;   // true during restart/exit: do not report server exit as an error
+        private bool exiting;
+        private bool disposed;
         private bool errorShown;
-        private Process ollamaProc;
 
         public TrayContext()
         {
@@ -99,19 +135,30 @@ namespace WhisperTray
             iconOrange = MakeIcon(Color.FromArgb(240, 150, 20));
             iconRed = MakeIcon(Color.FromArgb(210, 45, 45));
 
-            ContextMenuStrip menu = new ContextMenuStrip();
-            ToolStripMenuItem open = new ToolStripMenuItem("Apri interfaccia web (localhost:8000)");
-            open.Font = new Font(open.Font, FontStyle.Bold);
+            menu = new ContextMenuStrip();
+            ToolStripMenuItem open = new ToolStripMenuItem("Open Pensieve (localhost:" + Program.Port + ")");
+            boldMenuFont = new Font(open.Font, FontStyle.Bold);
+            open.Font = boldMenuFont;
             open.Click += delegate { Program.OpenBrowser(); };
-            ToolStripMenuItem restart = new ToolStripMenuItem("Riavvia server");
+
+            ToolStripMenuItem openManual = new ToolStripMenuItem("Open without auto-start");
+            openManual.Click += delegate { Program.OpenBrowser(Program.ManualUrl); };
+
+            ToolStripMenuItem restart = new ToolStripMenuItem("Restart server");
             restart.Click += delegate { RestartServer(); };
-            ToolStripMenuItem openLog = new ToolStripMenuItem("Apri log server (whisper_server.log)");
+
+            ToolStripMenuItem openLog = new ToolStripMenuItem("Open server log (whisper_server.log)");
             openLog.Click += delegate { OpenLog(); };
-            ToolStripMenuItem openDir = new ToolStripMenuItem("Apri cartella progetto");
+
+            ToolStripMenuItem openDir = new ToolStripMenuItem("Open project folder");
             openDir.Click += delegate { OpenFolder(); };
-            ToolStripMenuItem exit = new ToolStripMenuItem("Esci");
+
+            ToolStripMenuItem exit = new ToolStripMenuItem("Exit");
             exit.Click += delegate { ExitApp(); };
+
             menu.Items.Add(open);
+            menu.Items.Add(openManual);
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(restart);
             menu.Items.Add(openLog);
             menu.Items.Add(openDir);
@@ -121,7 +168,7 @@ namespace WhisperTray
             tray = new NotifyIcon();
             tray.ContextMenuStrip = menu;
             tray.Icon = iconOrange;
-            tray.Text = "Faster-Whisper: Avvio...";
+            SetTooltip(Program.AppName + ": Starting...");
             tray.Visible = true;
             tray.DoubleClick += delegate { Program.OpenBrowser(); };
 
@@ -137,11 +184,11 @@ namespace WhisperTray
             }
             else
             {
-                SetState(ServerState.Error, "Faster-Whisper: Errore (file mancanti)");
+                SetState(ServerState.Error, Program.AppName + ": Error (missing files)");
             }
         }
 
-        // ---------------------------------------------------------------- icona
+        // ---------------------------------------------------------------- icon
 
         private static Icon MakeIcon(Color color)
         {
@@ -156,7 +203,7 @@ namespace WhisperTray
                     using (SolidBrush white = new SolidBrush(Color.White))
                     using (Pen pen = new Pen(Color.White, 2.4f))
                     {
-                        // capsula del microfono
+                        // microphone capsule
                         using (GraphicsPath cap = new GraphicsPath())
                         {
                             cap.AddArc(11, 5, 10, 10, 180, 180);
@@ -165,7 +212,7 @@ namespace WhisperTray
                             cap.CloseFigure();
                             g.FillPath(white, cap);
                         }
-                        // supporto a U, asta e base
+                        // U-mount, stand and base
                         g.DrawArc(pen, 8, 8, 16, 14, 0, 180);
                         g.DrawLine(pen, 16, 22, 16, 26);
                         g.DrawLine(pen, 11, 26, 21, 26);
@@ -187,14 +234,22 @@ namespace WhisperTray
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool DestroyIcon(IntPtr hIcon);
 
-        // ---------------------------------------------------------------- stato
+        // ---------------------------------------------------------------- state
+
+        private void SetTooltip(string tooltip)
+        {
+            if (disposed || tray == null) return;
+            if (tooltip == null) tooltip = Program.AppName;
+            if (tooltip.Length > 63) tooltip = tooltip.Substring(0, 63);
+            tray.Text = tooltip;
+        }
 
         private void SetState(ServerState s, string tooltip)
         {
+            if (disposed) return;
             state = s;
             tray.Icon = s == ServerState.Ready ? iconGreen : (s == ServerState.Error ? iconRed : iconOrange);
-            if (tooltip.Length > 63) tooltip = tooltip.Substring(0, 63);
-            tray.Text = tooltip;
+            SetTooltip(tooltip);
         }
 
         private bool CheckFiles()
@@ -204,14 +259,14 @@ namespace WhisperTray
             if (!File.Exists(appPy)) missing.Add("app.py");
             if (missing.Count == 0) return true;
             MessageBox.Show(
-                "Impossibile avviare Faster-Whisper: file mancanti nella cartella\n" + baseDir + "\n\n- " +
+                "Unable to start " + Program.AppName + ": missing files in folder\n" + baseDir + "\n\n- " +
                 string.Join("\n- ", missing.ToArray()) +
-                "\n\nCrea l'ambiente virtuale (py -3.13 -m venv .venv) e installa le dipendenze come descritto nel README.",
-                "Faster-Whisper - File mancanti", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                "\n\nCreate the virtual environment (py -3.13 -m venv .venv) and install dependencies as described in README.md.",
+                Program.AppName + " - Missing files", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
 
-        // ---------------------------------------------------------------- Ollama
+        // ---------------------------------------------------------------- HTTP / Ollama
 
         private static bool HttpOk(string url, int timeoutMs)
         {
@@ -239,8 +294,12 @@ namespace WhisperTray
                 req.ReadWriteTimeout = timeoutMs;
                 req.Proxy = null;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
-                using (StreamReader r = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                    return r.ReadToEnd();
+                {
+                    Stream stream = resp.GetResponseStream();
+                    if (stream == null) return null;
+                    using (StreamReader r = new StreamReader(stream, Encoding.UTF8))
+                        return r.ReadToEnd();
+                }
             }
             catch (Exception)
             {
@@ -248,22 +307,32 @@ namespace WhisperTray
             }
         }
 
-        private void EnsureOllama()
+        private static bool HasJsonStatus(string body, string status)
         {
-            if (HttpOk("http://127.0.0.1:11434", 1500)) return;
-            string exe = FindOllama();
-            if (exe == null) return;
+            if (string.IsNullOrEmpty(body)) return false;
+            return body.IndexOf("\"status\":\"" + status + "\"", StringComparison.Ordinal) >= 0 ||
+                   body.IndexOf("\"status\": \"" + status + "\"", StringComparison.Ordinal) >= 0;
+        }
+
+        private static void EnsureOllama()
+        {
             try
             {
+                if (HttpOk("http://127.0.0.1:11434", 1500)) return;
+                string exe = FindOllama();
+                if (exe == null) return;
                 ProcessStartInfo psi = new ProcessStartInfo(exe, "serve");
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.WindowStyle = ProcessWindowStyle.Hidden;
-                ollamaProc = Process.Start(psi);
+                using (Process.Start(psi))
+                {
+                    // Ollama runs as an independent background service; dispose only the local Process handle.
+                }
             }
             catch (Exception)
             {
-                // Ollama e' facoltativo: senza, la trascrizione funziona comunque.
+                // Ollama is optional: transcription and Verbatim style work without it.
             }
         }
 
@@ -291,13 +360,13 @@ namespace WhisperTray
 
         // ---------------------------------------------------------------- server
 
-        private static bool PortInUse()
+        private static bool IsEndpointListening(IPAddress address, int port)
         {
-            using (TcpClient c = new TcpClient())
+            using (TcpClient c = new TcpClient(address.AddressFamily))
             {
                 try
                 {
-                    IAsyncResult ar = c.BeginConnect("127.0.0.1", Port, null, null);
+                    IAsyncResult ar = c.BeginConnect(address, port, null, null);
                     if (ar.AsyncWaitHandle.WaitOne(500) && c.Connected)
                     {
                         c.EndConnect(ar);
@@ -312,23 +381,32 @@ namespace WhisperTray
             }
         }
 
+        private static bool PortInUse()
+        {
+            if (IsEndpointListening(IPAddress.Loopback, Program.Port)) return true;
+            if (Socket.OSSupportsIPv6 && IsEndpointListening(IPAddress.IPv6Loopback, Program.Port)) return true;
+            return false;
+        }
+
         private void StartServer()
         {
             timer.Stop();
             errorShown = false;
             timeoutNotified = false;
+            readyTickCount = 0;
             stopping = false;
-            SetState(ServerState.Starting, "Faster-Whisper: Avvio...");
+            SetState(ServerState.Starting, Program.AppName + ": Starting...");
 
             if (PortInUse())
             {
-                string detail = "La porta " + Port + " e' gia' occupata da un altro processo.\n" +
-                    "Chiudi l'altro programma (o un vecchio server faster-whisper) e scegli \"Riavvia server\".";
-                SetState(ServerState.Error, "Faster-Whisper: Errore (porta occupata)");
+                string detail = "Port " + Program.Port + " is already in use by another process.\n" +
+                    "Close the other program (or an existing Pensieve server) and select \"Restart server\".";
+                SetState(ServerState.Error, Program.AppName + ": Error (port in use)");
                 ShowError(detail);
                 return;
             }
 
+            Process p = null;
             try
             {
                 lock (logLock)
@@ -352,7 +430,7 @@ namespace WhisperTray
                 psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
                 psi.EnvironmentVariables["PYTHONUTF8"] = "1";
 
-                Process p = new Process();
+                p = new Process();
                 p.StartInfo = psi;
                 p.OutputDataReceived += OnServerOutput;
                 p.ErrorDataReceived += OnServerOutput;
@@ -366,8 +444,13 @@ namespace WhisperTray
             }
             catch (Exception ex)
             {
-                SetState(ServerState.Error, "Faster-Whisper: Errore");
-                ShowError("Impossibile avviare app.py: " + ex.Message);
+                if (p != null && server == null)
+                {
+                    try { if (!p.HasExited) p.Kill(); } catch (Exception) { }
+                    try { p.Dispose(); } catch (Exception) { }
+                }
+                SetState(ServerState.Error, Program.AppName + ": Error");
+                ShowError("Unable to start app.py: " + ex.Message);
             }
         }
 
@@ -384,7 +467,7 @@ namespace WhisperTray
         private void OnTick(object sender, EventArgs e)
         {
             Process p = server;
-            if (p == null || stopping) return;
+            if (p == null || stopping || disposed) return;
 
             bool exited;
             try { exited = p.HasExited; } catch (Exception) { exited = true; }
@@ -393,15 +476,19 @@ namespace WhisperTray
                 timer.Stop();
                 int code = 0;
                 try { code = p.ExitCode; } catch (Exception) { }
-                SetState(ServerState.Error, "Faster-Whisper: Errore");
-                ShowError("Il server app.py si e' arrestato (codice di uscita " + code + ").");
+                SetState(ServerState.Error, Program.AppName + ": Error");
+                ShowError("The Pensieve server (app.py) exited unexpectedly (exit code " + code + ").");
                 return;
             }
 
             if (state == ServerState.Ready)
             {
-                // Controllo periodico: se /health smette di rispondere, torna a "avvio" finche' non risponde.
-                CheckHealthAsync();
+                readyTickCount++;
+                if (readyTickCount >= ReadyHealthIntervalTicks)
+                {
+                    readyTickCount = 0;
+                    CheckHealthAsync();
+                }
                 return;
             }
 
@@ -410,9 +497,9 @@ namespace WhisperTray
                 if (!timeoutNotified && (DateTime.UtcNow - startedAt).TotalSeconds > StartupTimeoutSeconds)
                 {
                     timeoutNotified = true;
-                    tray.ShowBalloonTip(5000, "Faster-Whisper",
-                        "Il caricamento del modello richiede piu' di " + StartupTimeoutSeconds +
-                        " secondi. Il server e' ancora in avvio; controlla il log se non si completa.",
+                    tray.ShowBalloonTip(5000, Program.AppName,
+                        "Model loading is taking more than " + StartupTimeoutSeconds +
+                        " seconds. The server is still starting; check the log if it does not finish.",
                         ToolTipIcon.Warning);
                 }
                 CheckHealthAsync();
@@ -421,23 +508,65 @@ namespace WhisperTray
 
         private void CheckHealthAsync()
         {
-            if (healthBusy) return;
+            if (healthBusy || stopping || disposed) return;
             healthBusy = true;
             Process target = server;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                string body = HttpGet("http://127.0.0.1:" + Port + "/health", 2000);
-                bool ok = body != null && body.IndexOf("\"status\":\"ok\"", StringComparison.Ordinal) >= 0;
-                ui.Post(delegate
+                string body = null;
+                try
+                {
+                    body = HttpGet("http://127.0.0.1:" + Program.Port + "/health", 2000);
+                }
+                catch (Exception)
+                {
+                    body = null;
+                }
+
+                bool ok = HasJsonStatus(body, "ok");
+                bool loading = !ok && HasJsonStatus(body, "loading");
+
+                try
+                {
+                    ui.Post(delegate
+                    {
+                        healthBusy = false;
+                        if (disposed || stopping || target != server) return;
+
+                        if (ok)
+                        {
+                            if (state != ServerState.Ready)
+                            {
+                                readyTickCount = 0;
+                                SetState(ServerState.Ready, Program.AppName + ": Ready on :" + Program.Port);
+                                if (!browserOpened)
+                                {
+                                    browserOpened = true;
+                                    Program.OpenBrowser();
+                                }
+                            }
+                        }
+                        else if (loading)
+                        {
+                            if (state == ServerState.Ready)
+                            {
+                                startedAt = DateTime.UtcNow;
+                                timeoutNotified = false;
+                            }
+                            SetState(ServerState.Starting, Program.AppName + ": Loading model...");
+                        }
+                        else if (state == ServerState.Ready)
+                        {
+                            startedAt = DateTime.UtcNow;
+                            timeoutNotified = false;
+                            SetState(ServerState.Starting, Program.AppName + ": Reconnecting...");
+                        }
+                    }, null);
+                }
+                catch (Exception)
                 {
                     healthBusy = false;
-                    if (stopping || target != server) return;
-                    if (ok && state != ServerState.Ready)
-                    {
-                        SetState(ServerState.Ready, "Faster-Whisper: Attivo su :" + Port);
-                        Program.OpenBrowser();
-                    }
-                }, null);
+                }
             });
         }
 
@@ -456,21 +585,21 @@ namespace WhisperTray
                         q.Enqueue(line);
                         if (q.Count > count) q.Dequeue();
                     }
-                    return q.Count == 0 ? "(il log e' vuoto)" : string.Join("\n", q.ToArray());
+                    return q.Count == 0 ? "(log is empty)" : string.Join("\n", q.ToArray());
                 }
             }
             catch (Exception)
             {
-                return "(log non disponibile)";
+                return "(log unavailable)";
             }
         }
 
         private void ShowError(string message)
         {
-            if (errorShown) return;
+            if (errorShown || disposed) return;
             errorShown = true;
-            MessageBox.Show(message + "\n\nUltime righe di whisper_server.log:\n\n" + LastLogLines(15),
-                "Faster-Whisper - Errore", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(message + "\n\nLast lines of whisper_server.log:\n\n" + LastLogLines(15),
+                Program.AppName + " - Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void KillServerTree()
@@ -487,7 +616,9 @@ namespace WhisperTray
                     psi.CreateNoWindow = true;
                     psi.WindowStyle = ProcessWindowStyle.Hidden;
                     using (Process k = Process.Start(psi))
-                        k.WaitForExit(10000);
+                    {
+                        if (k != null) k.WaitForExit(10000);
+                    }
                     if (!p.WaitForExit(10000))
                     {
                         try { p.Kill(); } catch (Exception) { }
@@ -496,9 +627,9 @@ namespace WhisperTray
             }
             catch (Exception) { }
             try { p.CancelOutputRead(); p.CancelErrorRead(); } catch (Exception) { }
-            p.Dispose();
+            try { p.Dispose(); } catch (Exception) { }
 
-            // attende che la porta venga rilasciata
+            // wait for port release
             for (int i = 0; i < 20 && PortInUse(); i++) Thread.Sleep(250);
 
             lock (logLock)
@@ -509,14 +640,15 @@ namespace WhisperTray
 
         private void RestartServer()
         {
+            if (stopping || exiting || disposed) return;
             if (!CheckFiles())
             {
-                SetState(ServerState.Error, "Faster-Whisper: Errore (file mancanti)");
+                SetState(ServerState.Error, Program.AppName + ": Error (missing files)");
                 return;
             }
             stopping = true;
             timer.Stop();
-            SetState(ServerState.Starting, "Faster-Whisper: Riavvio...");
+            SetState(ServerState.Starting, Program.AppName + ": Restarting...");
             Cursor old = Cursor.Current;
             Cursor.Current = Cursors.WaitCursor;
             try { KillServerTree(); }
@@ -530,7 +662,7 @@ namespace WhisperTray
         {
             if (!File.Exists(logPath))
             {
-                MessageBox.Show("Il file whisper_server.log non esiste ancora.", "Faster-Whisper",
+                MessageBox.Show("whisper_server.log does not exist yet.", Program.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -540,7 +672,7 @@ namespace WhisperTray
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Impossibile aprire il log: " + ex.Message, "Faster-Whisper",
+                MessageBox.Show("Unable to open log: " + ex.Message, Program.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -553,26 +685,35 @@ namespace WhisperTray
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Impossibile aprire la cartella: " + ex.Message, "Faster-Whisper",
+                MessageBox.Show("Unable to open folder: " + ex.Message, Program.AppName,
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
         private void ExitApp()
         {
+            if (exiting || disposed) return;
+            exiting = true;
             stopping = true;
             timer.Stop();
-            tray.Text = "Faster-Whisper: Chiusura...";
+            SetTooltip(Program.AppName + ": Stopping...");
             KillServerTree();
             tray.Visible = false;
-            tray.Dispose();
             ExitThread();
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing)
+            if (disposing && !disposed)
             {
+                disposed = true;
+                stopping = true;
+                timer.Stop();
+                KillServerTree();
+                tray.Visible = false;
+                tray.Dispose();
+                menu.Dispose();
+                boldMenuFont.Dispose();
                 timer.Dispose();
                 iconGreen.Dispose();
                 iconOrange.Dispose();

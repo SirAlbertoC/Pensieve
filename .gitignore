@@ -27,6 +27,9 @@ whisper_verify*.wav
 *.exe
 *.pdb
 
+# Local UI mockups and drafts (README images live in docs/images/)
+/screenshots/
+
 # Local configuration and secrets
 .env
 .env.*

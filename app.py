@@ -5,7 +5,7 @@ Servito su http://localhost:8000.
 - GET  /                 interfaccia web (microfono del browser -> WebSocket -> Whisper)
 - GET  /health           stato del server e del modello
 - GET  /api/models       modelli Whisper disponibili e modello attivo
-- POST /api/model        cambia modello Whisper  {"model": "large-v3"}
+- POST /api/model        cambia modello Whisper  {"model": "large-v3-turbo"}
 - POST /api/transcribe   trascrive un file audio (corpo = bytes del file; query: language, initial_prompt)
 - WS   /ws               flusso audio PCM float32 mono 16 kHz -> segmenti di testo JSON
 - GET  /api/styles       stili di riscrittura disponibili
@@ -17,7 +17,7 @@ Servito su http://localhost:8000.
 - GET  /api/logs/recent  ultime righe di log (query: level=ALL|INFO|WARN|ERROR, limit, after) — solo da localhost
 - GET  /api/logs/stream  log in tempo reale via Server-Sent Events (riprende da Last-Event-ID) — solo da localhost
 
-Avvio:    python app.py --port 8000 --model large-v3 --language it
+Avvio:    python app.py --port 8000 --model large-v3-turbo --language it
 LLM:      variabili d'ambiente LLM_BASE_URL (default http://localhost:11434), LLM_MODEL (default qwen2.5:7b)
 Obsidian: variabili d'ambiente OBSIDIAN_VAULT_DIR (opzionale), OBSIDIAN_SUBFOLDER (default "Inbox/Voice Notes")
 """
@@ -52,19 +52,37 @@ import numpy as np
 SAMPLE_RATE = 16000
 BASE_DIR = Path(__file__).resolve().parent
 INDEX_HTML = BASE_DIR / "static" / "index.html"
+LOGO_PNG = BASE_DIR / "pensieve_logo.png"
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 MAX_WS_CHUNK_BYTES = 4 * SAMPLE_RATE * 2  # al massimo 2 s di audio per messaggio
 MAX_PROMPT_CHARS = 800  # Whisper usa al massimo ~224 token di prompt
 MAX_REWRITE_CHARS = 20000
 VAD_PARAMETERS = {"min_silence_duration_ms": 400, "speech_pad_ms": 250}
+# Anteprime live: prima bozza dopo PARTIAL_FIRST_SECONDS di segmento aperto, poi al massimo una ogni
+# PARTIAL_EVERY_SECONDS di audio nuovo, e solo se il modello è libero (i segmenti finali hanno sempre la precedenza).
+PARTIAL_FIRST_SECONDS = 0.6
+PARTIAL_EVERY_SECONDS = 0.8
 GLOSSARY_LABEL = {"it": "Glossario", "en": "Glossary", "es": "Glosario", "fr": "Glossaire", "de": "Glossar", "pt": "Glossário"}
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
+    datefmt="%H:%M:%S",
+)
+log = logging.getLogger("pensieve")
 
 
 def load_dotenv(path: Path) -> None:
     """Carica KEY=VALUE da un file .env opzionale (senza dipendenze). Le variabili già impostate vincono."""
     if not path.is_file():
         return
-    for line in path.read_text(encoding="utf-8-sig").splitlines():
+    try:
+        content = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        log.warning("Could not read %s: %s", path, exc)
+        return
+    for line in content.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -77,25 +95,39 @@ def load_dotenv(path: Path) -> None:
             os.environ.setdefault(key, value)
 
 
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError:
+        log.warning("Invalid float for %s=%r; using default %s", name, raw, default)
+        return default
+
+
 load_dotenv(BASE_DIR / ".env")
+
+DEFAULT_MODEL = os.environ.get("WHISPER_MODEL", "large-v3-turbo").strip() or "large-v3-turbo"
+DEFAULT_COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "auto").strip() or "auto"
 
 LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "http://localhost:11434").rstrip("/")
 LLM_MODEL = os.environ.get("LLM_MODEL", "qwen2.5:7b")
 LLM_MODEL_RE = re.compile(r"^[\w.:/-]{1,100}$")  # nomi tipo qwen2.5:7b, library/llama3.1:8b
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "ollama")
-LLM_TIMEOUT = float(os.environ.get("LLM_TIMEOUT", "180"))
+LLM_TIMEOUT = _env_float("LLM_TIMEOUT", 180.0)
 
 # Obsidian: vault predefinito (la pagina può indicarne un altro) e sottocartella relativa al vault ("" = radice).
 OBSIDIAN_VAULT_DIR = os.environ.get("OBSIDIAN_VAULT_DIR", "").strip()
 OBSIDIAN_SUBFOLDER = os.environ.get("OBSIDIAN_SUBFOLDER", "Inbox/Voice Notes").strip()
 MAX_NOTE_CHARS = 200_000
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
-    datefmt="%H:%M:%S",
-)
-log = logging.getLogger("whisper-live")
+# Soglie di sicurezza per scartare segmenti live troppo brevi o quasi silenziosi prima di Whisper (live=True).
+LIVE_MIN_AUDIO_SECONDS = _env_float("LIVE_MIN_AUDIO_SECONDS", 0.30)
+LIVE_MIN_RMS = _env_float("LIVE_MIN_RMS", 0.003)
+LIVE_RMS_RATIO = _env_float("LIVE_RMS_RATIO", 0.35)
+LIVE_MIN_PEAK = _env_float("LIVE_MIN_PEAK", 0.012)
+LIVE_MIN_ACTIVE_SECONDS = _env_float("LIVE_MIN_ACTIVE_SECONDS", 0.15)
 
 
 # --------------------------------------------------------------------------- #
@@ -208,27 +240,83 @@ install_log_broadcaster()
 # --------------------------------------------------------------------------- #
 # CUDA su Windows: rende visibili le DLL dei pacchetti pip nvidia-* (opzionali)
 # --------------------------------------------------------------------------- #
+_CUDA_CUBLAS_SOURCE = "system PATH"
+
+
+def _preload_cublas(dll_dir: Path) -> bool:
+    """Precarica cublasLt64_12.dll e cublas64_12.dll da dll_dir prima di importare ctranslate2,
+    così Windows non carica una cublas64_12.dll di sistema obsoleta (es. CUDA 12.1) da PATH."""
+    global _CUDA_CUBLAS_SOURCE
+    import ctypes
+
+    cublas = dll_dir / "cublas64_12.dll"
+    if not cublas.is_file():
+        return False
+    try:
+        os.add_dll_directory(str(dll_dir))
+    except (OSError, AttributeError):
+        pass
+    os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ.get("PATH", "")
+    cublas_lt = dll_dir / "cublasLt64_12.dll"
+    try:
+        if cublas_lt.is_file():
+            ctypes.CDLL(str(cublas_lt))
+        ctypes.CDLL(str(cublas))
+        _CUDA_CUBLAS_SOURCE = str(dll_dir)
+        log.info("Preloaded cuBLAS 12 DLLs from %s", dll_dir)
+        return True
+    except OSError as exc:
+        log.warning("Could not preload cuBLAS DLLs from %s: %s", dll_dir, exc)
+        return False
+
+
 def register_nvidia_dlls() -> None:
     if os.name != "nt":
         return
+    cublas_loaded = False
     try:
         import nvidia  # pacchetto namespace installato da nvidia-cublas-cu12 / nvidia-cudnn-cu12
     except ImportError:
+        nvidia = None
+    if nvidia is not None:
+        for base in getattr(nvidia, "__path__", []):
+            for sub in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
+                dll_dir = Path(base) / sub / "bin"
+                if dll_dir.is_dir():
+                    try:
+                        os.add_dll_directory(str(dll_dir))
+                    except (OSError, AttributeError) as exc:
+                        log.warning("Could not register CUDA DLL directory %s: %s", dll_dir, exc)
+                        continue
+                    os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ.get("PATH", "")
+                    log.info("CUDA DLLs registered from %s", dll_dir)
+                    if sub == "cublas" and not cublas_loaded:
+                        cublas_loaded = _preload_cublas(dll_dir)
+    if not cublas_loaded:
+        # Se nvidia-cublas-cu12 non è nel venv, prova le DLL CUDA 12 più recenti di Ollama (se presente)
+        # per evitare conflitti con toolkit CUDA 12.1 di sistema su driver/CTranslate2 recenti.
+        local_app = os.environ.get("LOCALAPPDATA", "")
+        if local_app:
+            ollama_cu12 = Path(local_app) / "Programs" / "Ollama" / "lib" / "ollama" / "cuda_v12"
+            if ollama_cu12.is_dir():
+                _preload_cublas(ollama_cu12)
+
+
+def configure_windows_cuda() -> None:
+    """Impostazioni CUDA sicure su Windows (prima di importare ctranslate2; sovrascrivibili da .env/ambiente).
+    Su Windows WDDM, cuda_malloc_async può abortire il processo (0xC0000409) dopo pochi segmenti live;
+    cub_caching mantiene stabile l'inferenza continua su GPU."""
+    if os.name != "nt":
         return
-    for base in getattr(nvidia, "__path__", []):
-        for sub in ("cublas", "cudnn", "cuda_runtime", "cuda_nvrtc"):
-            dll_dir = Path(base) / sub / "bin"
-            if dll_dir.is_dir():
-                os.add_dll_directory(str(dll_dir))
-                os.environ["PATH"] = str(dll_dir) + os.pathsep + os.environ.get("PATH", "")
-                log.info("DLL CUDA registrate da %s", dll_dir)
+    os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cub_caching")
 
 
+configure_windows_cuda()
 register_nvidia_dlls()
 
 _MISSING = (
-    "\n[ERRORE] Dipendenza mancante: {exc}\n"
-    "Attiva l'ambiente virtuale ed esegui:  pip install -r requirements.txt\n\n"
+    "\n[ERROR] Missing dependency: {exc}\n"
+    "Activate the virtual environment and run:  pip install -r requirements.txt\n\n"
 )
 try:
     import av
@@ -251,7 +339,7 @@ def decode_bytes(data: bytes) -> np.ndarray:
     with av.open(io.BytesIO(data), mode="r") as container:
         stream = next((s for s in container.streams if s.type == "audio"), None)
         if stream is None:
-            raise ValueError("il file non contiene una traccia audio")
+            raise ValueError("the file contains no audio track")
         for frame in container.decode(stream):
             frame.pts = None
             for out in resampler.resample(frame):
@@ -270,35 +358,175 @@ def decode_bytes(data: bytes) -> np.ndarray:
 class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
-    model: str = "large-v3"
+    model: str = DEFAULT_MODEL
     device: str = "auto"  # auto | cuda | cpu
-    compute_type: str = "auto"  # auto | float16 | int8_float16 | int8 | float32
+    compute_type: str = DEFAULT_COMPUTE_TYPE  # auto | float16 | int8_float16 | int8 | float32
     language: str = "it"  # codice lingua oppure "auto"
     beam_size: int = 5
     rms_threshold: float = 0.015
-    silence_duration: float = 0.5
-    max_segment_seconds: float = 15.0
+    # Latenza: un segmento va a Whisper solo dopo questa pausa, o al più tardi dopo max_segment_seconds di parlato
+    # continuo (taglio nel punto più silenzioso). Valori più bassi = parole a schermo prima.
+    silence_duration: float = 0.4
+    max_segment_seconds: float = 8.0
 
 
 # Frasi tipiche che Whisper "inventa" su silenzio o rumore (sottotitoli dei dati di addestramento).
+_HALLUCINATION_PUNCT_RE = re.compile(r"[^\w'\s]+", re.UNICODE)
+
+HALLUCINATION_PHRASES = frozenset({
+    "grazie a tutti",
+    "grazie a tutti voi",
+    "grazie a tutti quanti",
+    "grazie a tutti e a tutte",
+    "grazie mille a tutti",
+    "un grazie a tutti",
+    "grazie per la visione",
+    "grazie per l'ascolto",
+    "grazie per l'attenzione",
+    "grazie per aver guardato",
+    "grazie per averci seguito",
+    "grazie per aver ascoltato",
+    "grazie mille per la visione",
+    "grazie mille per l'ascolto",
+    "grazie mille per l'attenzione",
+    "grazie mille per aver guardato",
+    "grazie mille per averci seguito",
+    "grazie a tutti per la visione",
+    "grazie a tutti per l'ascolto",
+    "grazie a tutti per l'attenzione",
+    "grazie a tutti per aver guardato",
+    "grazie a tutti per averci seguito",
+    "grazie a tutti per aver ascoltato",
+    "grazie a tutti alla prossima",
+    "grazie a tutti e alla prossima",
+    "grazie a tutti e a presto",
+    "grazie e alla prossima",
+    "grazie mille e alla prossima",
+    "alla prossima",
+    "ci vediamo alla prossima",
+    "ci vediamo al prossimo video",
+    "ci vediamo nel prossimo video",
+    "al prossimo video",
+    "a presto e grazie",
+    "buona visione",
+    "buon ascolto",
+    "iscriviti al canale",
+    "iscrivetevi al canale",
+    "lascia un like",
+    "lasciate un like",
+    "metti like",
+    "mettete like",
+    "thank you for watching",
+    "thanks for watching",
+    "thank you for listening",
+    "thanks for listening",
+    "thank you everyone",
+    "thanks everyone",
+    "see you next time",
+    "see you in the next video",
+})
+
 HALLUCINATION_RE = re.compile(
-    r"^(sottotitoli( creati| e revisione| a cura)?.*|.*amara\.org.*|.*qtss.*|"
-    r"grazie (a tutti )?per (la visione|l'ascolto|aver guardato)[.!]?|iscriviti al canale.*|"
-    r"thanks? (you )?for watching[.!]?|subtitles by.*)$",
+    r"^(sottotitoli( creati| e revisione| a cura)?.*|sottotitolazione.*|traduzione e sottotitoli.*|"
+    r".*amara\.org.*|.*qtss.*|"
+    r"grazie (mille )?(a tutti )?per (la visione|l['’]ascolto|l['’]attenzione|aver guardato|averci seguito|aver ascoltato)[.!?…]*|"
+    r"iscriv(?:iti|etevi) al canale.*|"
+    r"thanks? (you )?for (watching|listening)[.!?…]*|subtitles by.*|"
+    r"[\[(]\s*(musica|music|applausi|applause|silenzio|silence)\s*[\])])$",
     re.IGNORECASE,
 )
+
+
+def _normalize_hallucination_text(text: str) -> str:
+    norm = text.replace("\u2019", "'").replace("\u2018", "'").lower()
+    norm = _HALLUCINATION_PUNCT_RE.sub(" ", norm)
+    return " ".join(norm.split())
 
 
 def is_hallucination(seg, initial_prompt: str | None) -> bool:
     text = seg.text.strip()
     if seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0:
         return True
-    if HALLUCINATION_RE.match(text):
+    if seg.no_speech_prob > 0.85 and seg.avg_logprob < -0.5:
+        return True
+    norm = _normalize_hallucination_text(text)
+    if not norm:
+        return True
+    if norm in HALLUCINATION_PHRASES or HALLUCINATION_RE.match(text):
+        return True
+    parts = [_normalize_hallucination_text(p) for p in re.split(r"[.!?…]+", text)]
+    parts = [p for p in parts if p]
+    if len(parts) > 1 and all(p in HALLUCINATION_PHRASES for p in parts):
         return True
     # Su audio quasi muto Whisper tende a ripetere il prompt iniziale.
     if initial_prompt and seg.no_speech_prob > 0.3 and text.strip(" .,").lower() in initial_prompt.lower():
         return True
     return False
+
+
+def live_segment_skip_reason(audio: np.ndarray, rms_threshold: float) -> str | None:
+    """Ritorna un motivo se il segmento live è troppo corto o ha energia troppo bassa per Whisper (live=True)."""
+    if audio.size == 0:
+        return "empty audio"
+    duration = audio.size / SAMPLE_RATE
+    if duration < LIVE_MIN_AUDIO_SECONDS:
+        return f"too short ({duration:.2f}s < {LIVE_MIN_AUDIO_SECONDS:.2f}s)"
+    rms = float(np.sqrt(np.mean(audio * audio)))
+    min_rms = max(LIVE_MIN_RMS, rms_threshold * LIVE_RMS_RATIO)
+    if rms < min_rms:
+        return f"low RMS ({rms:.4f} < {min_rms:.4f})"
+    peak = float(np.max(np.abs(audio)))
+    min_peak = max(LIVE_MIN_PEAK, rms_threshold * 1.2)
+    if peak < min_peak:
+        return f"low peak ({peak:.4f} < {min_peak:.4f})"
+    frame_size = Segmenter.FRAME
+    n_frames = audio.size // frame_size
+    if n_frames > 0:
+        frames = audio[: n_frames * frame_size].reshape(n_frames, frame_size)
+        frame_rms = np.sqrt(np.mean(frames * frames, axis=1))
+        active_thr = max(LIVE_MIN_RMS, rms_threshold * 0.85)
+        active_seconds = int(np.sum(frame_rms >= active_thr)) * (frame_size / SAMPLE_RATE)
+        if active_seconds < LIVE_MIN_ACTIVE_SECONDS:
+            return f"low active energy ({active_seconds:.2f}s < {LIVE_MIN_ACTIVE_SECONDS:.2f}s)"
+    return None
+
+
+class ModelLoadingError(RuntimeError):
+    """Raised when a model switch is requested while another model is already loading."""
+
+
+_CUDA_ERROR_TOKENS = ("cuda", "cublas", "cudnn", "illegal instruction", "device-side assert")
+
+
+def _is_cuda_runtime_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(tok in msg for tok in _CUDA_ERROR_TOKENS)
+
+
+def _format_transcription_error(exc: Exception, eng: Engine, context: str, *, audio_seconds: float | None = None) -> str:
+    """Registra i dettagli diagnostici CUDA/CTranslate2 e restituisce un messaggio d'errore leggibile."""
+    is_cuda = eng.device == "cuda" and _is_cuda_runtime_error(exc)
+    if is_cuda:
+        dur = f", audio={audio_seconds:.2f}s" if audio_seconds is not None else ""
+        log.exception(
+            "CUDA transcription error (%s) [model=%s, device=%s/%s, ctranslate2=%s, allocator=%s, cublas=%s%s]",
+            context, eng.model_name, eng.device, eng.compute_type,
+            getattr(ctranslate2, "__version__", "?"),
+            os.environ.get("CT2_CUDA_ALLOCATOR", "default"),
+            _CUDA_CUBLAS_SOURCE,
+            dur,
+        )
+        msg = str(exc).lower()
+        if "illegal instruction" in msg or "cublas_status_" in msg:
+            hint = (
+                "CUDA context may be poisoned after a GPU kernel/cuBLAS fault; "
+                "restart Pensieve (if using float16, try --compute-type int8_float16 or float32)."
+            )
+            log.error("CUDA diagnostic hint (%s): %s", context, hint)
+            return f"Transcription error ({eng.model_name} on {eng.device}/{eng.compute_type}): {exc} — {hint}"
+        return f"Transcription error ({eng.model_name} on {eng.device}/{eng.compute_type}): {exc}"
+    log.exception("Transcription error (%s)", context)
+    return f"Transcription error: {exc}"
 
 
 class Engine:
@@ -309,11 +537,21 @@ class Engine:
         self.device = ""
         self.compute_type = ""
         self.loading: str | None = None
+        self.load_error: str | None = None
         self.lock = threading.Lock()
+        self._switch_lock = threading.Lock()
         self.started_at = time.time()
         self.languages: set[str] = set()
 
     # -- caricamento ------------------------------------------------------- #
+    @staticmethod
+    def _supported_compute_types(device: str) -> set[str] | None:
+        try:
+            return set(ctranslate2.get_supported_compute_types(device))
+        except Exception as exc:
+            log.warning("Could not query supported compute types for %s: %s", device, exc)
+            return None
+
     def _attempts(self) -> list[tuple[str, str]]:
         s = self.settings
         attempts: list[tuple[str, str]] = []
@@ -321,47 +559,126 @@ class Engine:
         try:
             cuda_count = ctranslate2.get_cuda_device_count()
         except Exception as exc:  # driver assente o rotto
-            log.warning("Impossibile interrogare CUDA: %s", exc)
+            log.warning("Could not query CUDA: %s", exc)
+
+        def add_device(device: str, preferred: tuple[str, ...]) -> None:
+            supported = self._supported_compute_types(device)
+            if s.compute_type == "auto":
+                chosen = [c for c in preferred if supported is None or c in supported]
+                if not chosen and supported:
+                    chosen = sorted(supported)
+                for ct in chosen or list(preferred):
+                    if (device, ct) not in attempts:
+                        attempts.append((device, ct))
+                return
+            if supported is not None and s.compute_type not in supported:
+                if s.device == device:
+                    raise ValueError(
+                        f"Compute type '{s.compute_type}' is not supported on {device}. "
+                        f"Supported on {device}: {', '.join(sorted(supported))}."
+                    )
+                log.warning(
+                    "Compute type '%s' is not supported on %s (supported: %s); using fallback compute types on %s.",
+                    s.compute_type, device, ", ".join(sorted(supported)), device,
+                )
+                for ct in [c for c in preferred if c in supported] or sorted(supported):
+                    if (device, ct) not in attempts:
+                        attempts.append((device, ct))
+                return
+            if (device, s.compute_type) not in attempts:
+                attempts.append((device, s.compute_type))
+
         if s.device in ("auto", "cuda"):
             if cuda_count > 0:
-                attempts.append(("cuda", "float16" if s.compute_type == "auto" else s.compute_type))
+                # Su Windows WDDM + CTranslate2 recente, float16/bfloat16 può innescare errori cuBLAS
+                # (CUBLAS_STATUS_EXECUTION_FAILED / INTERNAL_ERROR -> sticky CUDA illegal instruction)
+                # durante encode(); int8_float16 evita quel percorso mantenendo velocità e fedeltà.
+                preferred = ("int8_float16", "float16", "float32") if os.name == "nt" else ("float16", "int8_float16", "float32")
+                add_device("cuda", preferred)
             elif s.device == "cuda":
-                raise RuntimeError("Hai chiesto --device cuda ma nessuna GPU CUDA è visibile a CTranslate2.")
+                raise RuntimeError("You asked for --device cuda but no CUDA GPU is visible to CTranslate2.")
         if s.device in ("auto", "cpu"):
-            attempts.append(("cpu", "int8" if s.compute_type == "auto" else s.compute_type))
+            add_device("cpu", ("int8", "float32"))
+        if not attempts:
+            raise RuntimeError(f"No valid device/compute_type combination available for device='{s.device}', compute_type='{s.compute_type}'.")
         return attempts
 
     def _load_model(self, name: str) -> None:
-        last_error: Exception | None = None
-        for device, compute_type in self._attempts():
-            log.info("Caricamento modello '%s' su %s (%s)... (al primo uso viene scaricato)", name, device, compute_type)
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("Whisper model name cannot be empty.")
+        attempts = self._attempts()
+        errors: list[str] = []
+        for idx, (device, compute_type) in enumerate(attempts):
+            log.info("Loading model '%s' on %s (%s)... (downloaded on first use)", name, device, compute_type)
             t0 = time.perf_counter()
+            model: WhisperModel | None = None
             try:
                 model = WhisperModel(name, device=device, compute_type=compute_type)
                 # Il caricamento di cuBLAS/cuDNN avviene solo alla prima inferenza: la forziamo qui.
                 segments, _ = model.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language="en", beam_size=1)
                 list(segments)
             except Exception as exc:
-                last_error = exc
-                log.warning("Fallito su %s/%s: %s", device, compute_type, exc)
-                if device == "cuda":
+                model = None
+                gc.collect()
+                errors.append(f"{device}/{compute_type}: {exc}")
+                log.warning("Failed to load '%s' on %s/%s: %s", name, device, compute_type, exc)
+                if device == "cuda" and _is_cuda_runtime_error(exc):
                     log.warning(
-                        "Per usare la GPU installa le librerie CUDA:  "
-                        "pip install nvidia-cublas-cu12 \"nvidia-cudnn-cu12==9.*\"  — provo la CPU."
+                        "CUDA load diagnostics: ctranslate2=%s, allocator=%s, cublas_source=%s",
+                        getattr(ctranslate2, "__version__", "?"),
+                        os.environ.get("CT2_CUDA_ALLOCATOR", "default"),
+                        _CUDA_CUBLAS_SOURCE,
                     )
+                    if any(tok in str(exc).lower() for tok in ("dll", "library", "cannot be found", "not found")):
+                        has_more = idx + 1 < len(attempts)
+                        log.warning(
+                            "To use the GPU, install the CUDA libraries:  "
+                            "pip install nvidia-cublas-cu12 \"nvidia-cudnn-cu12==9.*\"%s",
+                            "  — trying next fallback." if has_more else ".",
+                        )
+                    elif "illegal instruction" in str(exc).lower() or "cublas_status_" in str(exc).lower():
+                        log.warning(
+                            "CUDA kernel/cuBLAS fault on %s/%s: the CUDA context may now be poisoned for this process. "
+                            "Restart Pensieve with --compute-type int8_float16 (or float32 / --device cpu) if retries fail.",
+                            device, compute_type,
+                        )
                 continue
             self.model, self.model_name, self.device, self.compute_type = model, name, device, compute_type
-            self.languages = set(model.supported_languages)
-            log.info("Modello '%s' pronto su %s/%s in %.1f s", name, device, compute_type, time.perf_counter() - t0)
+            self.languages = set(getattr(model, "supported_languages", None) or ())
+            self.load_error = None
+            if device == "cuda":
+                log.info(
+                    "Model '%s' ready on %s/%s in %.1f s (ctranslate2=%s, allocator=%s, cublas=%s)",
+                    name, device, compute_type, time.perf_counter() - t0,
+                    getattr(ctranslate2, "__version__", "?"),
+                    os.environ.get("CT2_CUDA_ALLOCATOR", "default"),
+                    _CUDA_CUBLAS_SOURCE,
+                )
+            else:
+                log.info("Model '%s' ready on %s/%s in %.1f s", name, device, compute_type, time.perf_counter() - t0)
             return
-        raise RuntimeError(f"Impossibile caricare il modello '{name}': {last_error}")
+        self.load_error = f"Could not load model '{name}': {'; '.join(errors)}"
+        raise RuntimeError(self.load_error)
 
     def load(self) -> None:
-        self.loading = self.settings.model
-        try:
-            self._load_model(self.settings.model)
-        finally:
-            self.loading = None
+        with self.lock:
+            self.loading = self.settings.model
+            self.load_error = None
+            try:
+                self._load_model(self.settings.model)
+                self.normalize_language(None)  # valida --language prima di segnare il modello pronto
+            except Exception as exc:
+                self.model = None
+                self.model_name = ""
+                self.device = ""
+                self.compute_type = ""
+                self.languages = set()
+                if not self.load_error:
+                    self.load_error = str(exc)
+                raise
+            finally:
+                self.loading = None
 
     def available(self) -> list[str]:
         names = list(available_models())
@@ -371,22 +688,47 @@ class Engine:
 
     def switch_model(self, name: str) -> None:
         if name not in self.available():
-            raise ValueError(f"Modello sconosciuto: '{name}'. Disponibili: {', '.join(self.available())}")
-        with self.lock:  # attende la fine delle trascrizioni in corso
-            if name == self.model_name and self.model is not None:
-                return
-            previous = self.model_name
-            self.loading = name
-            self.model = None  # libera la VRAM prima di caricare il nuovo modello
-            gc.collect()
-            try:
-                self._load_model(name)
-            except Exception:
-                log.error("Cambio modello fallito, ripristino '%s'", previous)
-                self._load_model(previous)
-                raise
-            finally:
-                self.loading = None
+            raise ValueError(f"Unknown model: '{name}'. Available: {', '.join(self.available())}")
+        if not self._switch_lock.acquire(blocking=False):
+            raise ModelLoadingError(f"'{self.loading or 'another model'}' is already loading, please wait.")
+        try:
+            with self.lock:  # attende la fine delle trascrizioni in corso
+                if name == self.model_name and self.model is not None:
+                    return
+                previous = self.model_name
+                self.loading = name
+                self.model = None  # libera la VRAM prima di caricare il nuovo modello
+                gc.collect()
+                try:
+                    self._load_model(name)
+                except Exception as exc:
+                    log.error("Model switch to '%s' failed: %s", name, exc)
+                    if previous:
+                        log.info("Restoring previous model '%s'...", previous)
+                        try:
+                            self._load_model(previous)
+                        except Exception as restore_exc:
+                            self.model = None
+                            self.model_name = ""
+                            self.device = ""
+                            self.compute_type = ""
+                            self.languages = set()
+                            self.load_error = (
+                                f"Failed to load '{name}' ({exc}) and failed to restore '{previous}' ({restore_exc})"
+                            )
+                            log.error("Failed to restore previous model '%s': %s", previous, restore_exc)
+                    else:
+                        self.model = None
+                        self.model_name = ""
+                        self.device = ""
+                        self.compute_type = ""
+                        self.languages = set()
+                        self.load_error = str(exc)
+                    raise
+                finally:
+                    self.loading = None
+        finally:
+            self._switch_lock.release()
 
     # -- validazione input -------------------------------------------------- #
     def normalize_language(self, value: str | None) -> str | None:
@@ -397,7 +739,7 @@ class Engine:
         if value == "auto":
             return None
         if value not in self.languages:
-            raise ValueError(f"Lingua non supportata: '{value}'. Usa 'auto' o un codice come it, en, es, fr, de.")
+            raise ValueError(f"Unsupported language: '{value}'. Use 'auto' or a code such as it, en, es, fr, de.")
         return value
 
     @staticmethod
@@ -417,24 +759,29 @@ class Engine:
             return None
         value = " ".join(str(value).split())
         if len(value) > MAX_PROMPT_CHARS:
-            raise ValueError(f"Contesto / termini troppo lungo: {len(value)} caratteri (max {MAX_PROMPT_CHARS}).")
+            raise ValueError(f"Context / terms too long: {len(value)} characters (max {MAX_PROMPT_CHARS}).")
         return value or None
 
     # -- trascrizione ------------------------------------------------------ #
-    def transcribe(self, audio: np.ndarray, language: str | None, initial_prompt: str | None = None) -> dict:
+    def transcribe(self, audio: np.ndarray, language: str | None, initial_prompt: str | None = None,
+                   live: bool = False, partial: bool = False) -> dict:
+        """partial=True: anteprima rapida del segmento ancora in corso (decodifica greedy, beam 1)."""
         t0 = time.perf_counter()
         effective_prompt = self.whisper_prompt(initial_prompt, language)
+        # Live: i segmenti arrivano già tagliati dal Segmenter (RMS + pause), quindi niente seconda passata Silero VAD
+        # e niente fallback di temperatura (ogni tentativo extra ridecodifica tutto il segmento): latenza molto più bassa.
+        # I file caricati mantengono VAD e fallback completi.
+        options = {"vad_filter": False, "temperature": 0.0} if live or partial else {"vad_filter": True, "vad_parameters": VAD_PARAMETERS}
         with self.lock:
             if self.model is None:
-                raise RuntimeError("Modello non caricato")
+                raise RuntimeError("Model not loaded")
             segments, info = self.model.transcribe(
                 audio,
                 language=language,
-                beam_size=self.settings.beam_size,
-                vad_filter=True,
-                vad_parameters=VAD_PARAMETERS,
+                beam_size=1 if partial else self.settings.beam_size,
                 condition_on_previous_text=False,
                 initial_prompt=effective_prompt,
+                **options,
             )
             segs, dropped = [], []
             for seg in segments:
@@ -446,7 +793,7 @@ class Engine:
                     continue
                 segs.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text})
         if dropped:
-            log.info("Scartati %d segmenti probabilmente inventati: %s", len(dropped), dropped)
+            log.info("Dropped %d likely hallucinated segments: %s", len(dropped), dropped)
         return {
             "text": " ".join(s["text"] for s in segs).strip(),
             "segments": segs,
@@ -544,6 +891,13 @@ class Segmenter:
                 out.append(result)
         return out
 
+    def snapshot(self) -> tuple[np.ndarray, float, int] | None:
+        """Copia del segmento ancora aperto (per le anteprime live): audio, offset in secondi, frame rumorosi."""
+        if not self.active or not self.frames:
+            return None
+        loud = sum(1 for _, _, is_loud in self.frames if is_loud)
+        return np.concatenate([fr for _, fr, _ in self.frames]), self.frames[0][0] / SAMPLE_RATE, loud
+
     def flush(self) -> tuple[np.ndarray, float] | None:
         if not self.active:
             return None
@@ -571,13 +925,13 @@ Regole inderogabili:
 
 STYLES: dict[str, dict] = {
     "fedele": {
-        "label": "Fedele (solo punteggiatura)",
-        "description": "Il testo di Whisper parola per parola, con spazi e maiuscole sistemati. Non usa l'LLM.",
+        "label": "Verbatim (punctuation only)",
+        "description": "Whisper's text word for word, with spacing and capitalization fixed. Does not use the LLM.",
         "llm": False,  # i modelli testati toglievano comunque intercalari e autocorrezioni: pulizia deterministica
     },
     "pulizia": {
-        "label": "Pulizia AudioPen (basso)",
-        "description": "Toglie intercalari, ripetizioni e false partenze; applica le autocorrezioni dette a voce.",
+        "label": "Clean up (light)",
+        "description": "Removes filler words, repetitions and false starts; applies spoken self-corrections.",
         "temperature": 0.2,
         "instructions": (
             "STILE: PULIZIA LEGGERA.\n"
@@ -591,8 +945,8 @@ STYLES: dict[str, dict] = {
         ),
     },
     "nota": {
-        "label": "Nota chiara (medio)",
-        "description": "Riorganizza i pensieri in paragrafi fluidi e collegati, senza aggiungere nulla.",
+        "label": "Clear note (medium)",
+        "description": "Reorganizes your thoughts into flowing, connected paragraphs without adding anything.",
         "temperature": 0.3,
         "instructions": (
             "STILE: NOTA CHIARA.\n"
@@ -605,8 +959,8 @@ STYLES: dict[str, dict] = {
         ),
     },
     "punti": {
-        "label": "Punti chiave / Azioni (alto)",
-        "description": "Titolo sintetico, punti elenco ordinati e azioni da fare, in Markdown.",
+        "label": "Key points / Actions (strong)",
+        "description": "Short title, ordered bullet points and action items, in Markdown.",
         "temperature": 0.2,
         "instructions": (
             "STILE: PUNTI CHIAVE E AZIONI, in Markdown, con questa struttura:\n"
@@ -647,13 +1001,16 @@ def llm_request(path: str, payload: dict | None = None, timeout: float = LLM_TIM
     model = model or LLM_MODEL
     url = llm_api_root() + path
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    req = urllib.request.Request(
-        url, data=data, method="POST" if data is not None else "GET",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {LLM_API_KEY}"},
-    )
+    try:
+        req = urllib.request.Request(
+            url, data=data, method="POST" if data is not None else "GET",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {LLM_API_KEY}"},
+        )
+    except ValueError as exc:
+        raise LLMError(500, f"Invalid LLM_BASE_URL '{LLM_BASE_URL}': {exc}")
     not_running = (
-        f"Server LLM locale non raggiungibile su {LLM_BASE_URL}. Avvia Ollama (\"ollama serve\" o l'app Ollama) "
-        f"e scarica il modello con \"ollama pull {model}\", oppure imposta LLM_BASE_URL / LLM_MODEL."
+        f"Local LLM server not reachable at {LLM_BASE_URL}. Start Ollama (\"ollama serve\" or the Ollama app) "
+        f"and download the model with \"ollama pull {model}\", or set LLM_BASE_URL / LLM_MODEL."
     )
     try:
         with _llm_opener.open(req, timeout=timeout) as resp:
@@ -666,20 +1023,20 @@ def llm_request(path: str, payload: dict | None = None, timeout: float = LLM_TIM
         except (ValueError, AttributeError):
             detail = body
         if exc.code == 404 and "model" in str(detail).lower():
-            raise LLMError(502, f"Il modello LLM '{model}' non è installato. Scaricalo con: ollama pull {model}")
-        raise LLMError(502, f"Il server LLM ha risposto con errore {exc.code}: {detail}")
+            raise LLMError(502, f"LLM model '{model}' is not installed. Download it with: ollama pull {model}")
+        raise LLMError(502, f"The LLM server returned error {exc.code}: {detail}")
     except urllib.error.URLError as exc:
         if isinstance(exc.reason, (socket.timeout, TimeoutError)):
-            raise LLMError(504, f"Il server LLM non ha risposto entro {timeout:.0f} s (testo troppo lungo o modello lento).")
-        raise LLMError(503, f"{not_running} (dettaglio: {exc.reason})")
+            raise LLMError(504, f"The LLM server did not respond within {timeout:.0f} s (text too long or model too slow).")
+        raise LLMError(503, f"{not_running} (detail: {exc.reason})")
     except (socket.timeout, TimeoutError):
-        raise LLMError(504, f"Il server LLM non ha risposto entro {timeout:.0f} s (testo troppo lungo o modello lento).")
+        raise LLMError(504, f"The LLM server did not respond within {timeout:.0f} s (text too long or model too slow).")
     except (ConnectionError, OSError) as exc:
-        raise LLMError(503, f"{not_running} (dettaglio: {exc})")
+        raise LLMError(503, f"{not_running} (detail: {exc})")
     try:
         return json.loads(raw)
     except ValueError:
-        raise LLMError(502, "Il server LLM ha restituito una risposta non JSON: è davvero un'API compatibile OpenAI?")
+        raise LLMError(502, "The LLM server returned a non-JSON response: is it really an OpenAI-compatible API?")
 
 
 def clean_llm_output(text: str) -> str:
@@ -712,7 +1069,7 @@ def llm_status() -> dict:
         return {**base, "available": False, "model_installed": False, "models": [], "message": exc.message}
     ids = [m.get("id", "") for m in data.get("data", []) if isinstance(m, dict)]
     installed = LLM_MODEL in ids or f"{LLM_MODEL}:latest" in ids
-    msg = "" if installed else f"Il modello '{LLM_MODEL}' non è installato. Scaricalo con: ollama pull {LLM_MODEL}"
+    msg = "" if installed else f"Model '{LLM_MODEL}' is not installed. Download it with: ollama pull {LLM_MODEL}"
     return {**base, "available": True, "model_installed": installed, "models": ids, "message": msg}
 
 
@@ -765,10 +1122,10 @@ def rewrite_text(text: str, style_id: str, model: str | None = None) -> dict:
     try:
         content = data["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError):
-        raise LLMError(502, "Risposta del server LLM in formato inatteso (manca choices[0].message.content).")
+        raise LLMError(502, "Unexpected response format from the LLM server (missing choices[0].message.content).")
     result = clean_llm_output(content)
     if not result:
-        raise LLMError(502, "Il modello LLM ha restituito un testo vuoto. Riprova o scegli un altro modello.")
+        raise LLMError(502, "The LLM returned empty text. Try again or pick another model.")
     fidelity = word_fidelity(text, result)
     warning = ""
     return {
@@ -835,7 +1192,7 @@ def normalize_tags(value) -> list[str]:
     elif isinstance(value, list) and all(isinstance(x, str) for x in value):
         items = value
     else:
-        raise NoteError("I tag devono essere una lista di testi o una stringa separata da virgole.")
+        raise NoteError("Tags must be a list of strings or a comma-separated string.")
     tags, seen = [DEFAULT_TAG], {DEFAULT_TAG}
     for item in items:
         tag = re.sub(r"\s+", "-", item.strip().lstrip("#").strip())
@@ -845,7 +1202,7 @@ def normalize_tags(value) -> list[str]:
         seen.add(tag.lower())
         tags.append(tag)
         if len(tags) > MAX_TAGS:
-            raise NoteError(f"Troppi tag (massimo {MAX_TAGS}).")
+            raise NoteError(f"Too many tags (maximum {MAX_TAGS}).")
     return tags
 
 
@@ -854,10 +1211,10 @@ def _note_str(data: dict, key: str, max_chars: int) -> str:
     if value is None:
         return ""
     if not isinstance(value, str):
-        raise NoteError(f"Il campo '{key}' deve essere un testo.")
+        raise NoteError(f"Field '{key}' must be a string.")
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     if len(value) > max_chars:
-        raise NoteError(f"Il campo '{key}' è troppo lungo ({len(value)} caratteri, max {max_chars}).")
+        raise NoteError(f"Field '{key}' is too long ({len(value)} characters, max {max_chars}).")
     return value
 
 
@@ -868,31 +1225,31 @@ def parse_note_request(data: dict) -> NoteRequest:
     note.rewritten_text = _note_str(data, "rewritten_text", MAX_NOTE_CHARS).strip()
     note.raw_text = _note_str(data, "raw_text", MAX_NOTE_CHARS).strip()
     if not note.rewritten_text and not note.raw_text:
-        raise NoteError("Niente da salvare: registra o trascrivi prima qualcosa.")
+        raise NoteError("Nothing to save: record or transcribe something first.")
 
     style = _note_str(data, "style", 50).strip()
     if style:
         by_name = {v.lower(): v for v in STYLE_NAMES.values()}
         name = STYLE_NAMES.get(style.lower()) or by_name.get(style.lower())
         if name is None:
-            raise NoteError(f"Stile sconosciuto: '{style}'. Usa: {', '.join(STYLE_NAMES.values())}.")
+            raise NoteError(f"Unknown style: '{style}'. Use: {', '.join(STYLE_NAMES.values())}.")
         note.style = name
 
     language = _note_str(data, "language", 20).strip().lower()
     if language and not _LANG_RE.match(language):
-        raise NoteError(f"Codice lingua non valido: '{language}'.")
+        raise NoteError(f"Invalid language code: '{language}'.")
     note.language = language
 
     for key in ("model", "llm_model"):
         value = _note_str(data, key, 100).strip()
         if value and not LLM_MODEL_RE.match(value):
-            raise NoteError(f"Nome di modello non valido nel campo '{key}': '{value}'.")
+            raise NoteError(f"Invalid model name in field '{key}': '{value}'.")
         setattr(note, key, value)
 
     duration = data.get("duration_seconds")
     if duration not in (None, ""):
         if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not (0 <= duration <= 7 * 86400):
-            raise NoteError("'duration_seconds' deve essere un numero di secondi tra 0 e 604800.")
+            raise NoteError("'duration_seconds' must be a number of seconds between 0 and 604800.")
         note.duration_seconds = round(float(duration), 1)
     return note
 
@@ -979,29 +1336,29 @@ def resolve_note_dir(vault_path: str, subfolder: str) -> tuple[Path, Path]:
     Blocca percorsi assoluti, ".." e link che portano fuori dal vault."""
     raw = vault_path.strip().strip('"').strip()
     if not raw:
-        raise NoteError("Percorso del vault Obsidian non configurato: indicalo nel pannello Obsidian "
-                        "o imposta la variabile d'ambiente OBSIDIAN_VAULT_DIR.")
+        raise NoteError("Obsidian vault path not set: enter it in the Obsidian panel "
+                        "or set the OBSIDIAN_VAULT_DIR environment variable.")
     vault = Path(os.path.expandvars(os.path.expanduser(raw)))
     if not vault.is_absolute():
-        raise NoteError(f"Il percorso del vault deve essere assoluto (es. C:\\Users\\nome\\Documents\\MioVault): '{raw}'.")
+        raise NoteError(f"The vault path must be absolute (e.g. C:\\Users\\name\\Documents\\MyVault): '{raw}'.")
     if not vault.exists():
-        raise NoteError(f"La cartella del vault non esiste: '{raw}'.")
+        raise NoteError(f"The vault folder does not exist: '{raw}'.")
     if not vault.is_dir():
-        raise NoteError(f"Il percorso del vault non è una cartella: '{raw}'.")
+        raise NoteError(f"The vault path is not a folder: '{raw}'.")
     vault_real = vault.resolve(strict=True)
 
     sub = subfolder.strip()
     if sub.startswith(("/", "\\")) or PureWindowsPath(sub).drive or Path(sub).is_absolute():
-        raise NoteError(f"La sottocartella deve essere relativa al vault, non un percorso assoluto: '{sub}'.")
+        raise NoteError(f"The subfolder must be relative to the vault, not an absolute path: '{sub}'.")
     parts = [p.strip() for p in re.split(r"[\\/]+", sub) if p.strip() not in ("", ".")]
     for part in parts:
         if part == ".." or part.startswith(".."):
-            raise NoteError(f"Sottocartella non valida: '..' non è ammesso (uscirebbe dal vault): '{sub}'.")
+            raise NoteError(f"Invalid subfolder: '..' is not allowed (it would leave the vault): '{sub}'.")
         if _FOLDER_FORBIDDEN_RE.search(part) or part.endswith(".") or part.upper().split(".")[0] in _WINDOWS_RESERVED:
-            raise NoteError(f"Nome di sottocartella non valido per Windows: '{part}'.")
+            raise NoteError(f"Subfolder name not valid on Windows: '{part}'.")
     target = vault_real.joinpath(*parts).resolve()
     if not target.is_relative_to(vault_real):
-        raise NoteError(f"La sottocartella '{sub}' porta fuori dal vault.")
+        raise NoteError(f"Subfolder '{sub}' leads outside the vault.")
     return vault_real, target
 
 
@@ -1010,10 +1367,10 @@ def save_note_file(vault: Path, folder: Path, filename: str, markdown: str) -> P
     try:
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise NoteError(f"Impossibile creare la cartella '{folder}': {exc.strerror or exc}.")
+        raise NoteError(f"Could not create folder '{folder}': {exc.strerror or exc}.")
     folder = folder.resolve()
     if not folder.is_relative_to(vault):
-        raise NoteError("La cartella di destinazione porta fuori dal vault.")
+        raise NoteError("The destination folder leads outside the vault.")
     stem = filename[:-3]
     for n in range(1, 1000):
         path = folder / (filename if n == 1 else f"{stem}-{n}.md")
@@ -1024,8 +1381,8 @@ def save_note_file(vault: Path, folder: Path, filename: str, markdown: str) -> P
         except FileExistsError:
             continue
         except OSError as exc:
-            raise NoteError(f"Impossibile scrivere la nota in '{folder}': {exc.strerror or exc}.")
-    raise NoteError(f"Esistono già troppe note chiamate '{stem}' in '{folder}'.")
+            raise NoteError(f"Could not write the note in '{folder}': {exc.strerror or exc}.")
+    raise NoteError(f"Too many notes named '{stem}' already exist in '{folder}'.")
 
 
 # --------------------------------------------------------------------------- #
@@ -1034,27 +1391,37 @@ def save_note_file(vault: Path, folder: Path, filename: str, markdown: str) -> P
 ENGINE: Engine | None = None
 
 
-def get_engine() -> Engine:
-    if ENGINE is None or (ENGINE.model is None and ENGINE.loading is None):
-        raise HTTPException(status_code=503, detail="Modello non ancora caricato")
+def get_engine(require_ready: bool = False) -> Engine:
+    if ENGINE is None:
+        raise HTTPException(status_code=503, detail="Model not loaded yet")
+    if ENGINE.model is None and ENGINE.loading is None:
+        detail = f"Model not loaded: {ENGINE.load_error}" if ENGINE.load_error else "Model not loaded yet"
+        raise HTTPException(status_code=503, detail=detail)
+    if require_ready and ENGINE.model is None:
+        detail = f"Model '{ENGINE.loading}' is currently loading, please wait." if ENGINE.loading else "Model not loaded yet"
+        raise HTTPException(status_code=503, detail=detail)
     return ENGINE
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global ENGINE
-    if ENGINE is None:  # avvio tramite "uvicorn app:app" invece di "python app.py"
-        ENGINE = Engine(Settings())
-        await asyncio.to_thread(ENGINE.load)
     install_log_broadcaster()  # uvicorn può aver riconfigurato i suoi logger nel frattempo
     LOG_BROADCASTER.closed = False
+    if ENGINE is None:  # avvio tramite "uvicorn app:app" invece di "python app.py"
+        ENGINE = Engine(Settings())
+        try:
+            await asyncio.to_thread(ENGINE.load)
+        except Exception as exc:
+            log.error("Startup model load failed: %s", exc)
+            raise
     yield
     # Rete di sicurezza: uvicorn esegue questo blocco solo dopo aver atteso la chiusura delle connessioni,
     # quindi gli stream vengono chiusi prima, da ExitAwareServer.handle_exit (avvio con "python app.py").
     LOG_BROADCASTER.closed = True
 
 
-app = FastAPI(title="faster-whisper live", lifespan=lifespan)
+app = FastAPI(title="Pensieve", lifespan=lifespan)
 
 
 # --------------------------------------------------------------------------- #
@@ -1078,23 +1445,23 @@ def check_log_access(request: Request) -> None:
     - Origin, se presente, uguale all'host (un altro sito aperto nel browser non può leggerli)."""
     client = request.client.host if request.client else None
     if not _is_loopback(client):
-        raise HTTPException(status_code=403, detail="I log sono disponibili solo dalla macchina locale.")
+        raise HTTPException(status_code=403, detail="Logs are only available from the local machine.")
     host = request.headers.get("host", "")
     hostname = urllib.parse.urlsplit("//" + host).hostname or ""
     if hostname != "localhost":
         try:
             ipaddress.ip_address(hostname)
         except ValueError:
-            raise HTTPException(status_code=403, detail="Host non consentito per i log.")
+            raise HTTPException(status_code=403, detail="Host not allowed for logs.")
     origin = request.headers.get("origin")
     if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host.lower():
-        raise HTTPException(status_code=403, detail="Richiesta da un'altra origine rifiutata.")
+        raise HTTPException(status_code=403, detail="Request from another origin rejected.")
 
 
 def _min_level(level: str | None) -> int:
     key = (level or "ALL").strip().upper()
     if key not in LOG_LEVEL_MIN:
-        raise HTTPException(status_code=400, detail="Livello non valido: usa ALL, INFO, WARN o ERROR.")
+        raise HTTPException(status_code=400, detail="Invalid level: use ALL, INFO, WARN or ERROR.")
     return LOG_LEVEL_MIN[key]
 
 
@@ -1162,8 +1529,15 @@ async def logs_stream(request: Request, last_event_id: str | None = Header(defau
 @app.get("/")
 async def index():
     if not INDEX_HTML.is_file():
-        raise HTTPException(status_code=500, detail=f"File mancante: {INDEX_HTML}")
+        raise HTTPException(status_code=500, detail=f"Missing file: {INDEX_HTML}")
     return FileResponse(INDEX_HTML, media_type="text/html")
+
+
+@app.get("/pensieve_logo.png")
+async def pensieve_logo():
+    if not LOGO_PNG.is_file():
+        raise HTTPException(status_code=404, detail=f"Missing file: {LOGO_PNG}")
+    return FileResponse(LOGO_PNG, media_type="image/png")
 
 
 @app.get("/health")
@@ -1200,26 +1574,29 @@ async def set_model(request: Request):
         data = await request.json()
         name = str(data["model"]).strip()
     except (ValueError, KeyError, TypeError):
-        raise HTTPException(status_code=400, detail='Corpo atteso: {"model": "large-v3"}')
+        raise HTTPException(status_code=400, detail='Expected body: {"model": "large-v3-turbo"}')
     if eng.loading:
-        raise HTTPException(status_code=409, detail=f"Caricamento di '{eng.loading}' già in corso, attendi.")
+        raise HTTPException(status_code=409, detail=f"'{eng.loading}' is already loading, please wait.")
     if name != eng.model_name:
-        log.info("Cambio modello Whisper richiesto: '%s' -> '%s' (attende la fine delle trascrizioni in corso)",
+        log.info("Whisper model switch requested: '%s' -> '%s' (waiting for running transcriptions to finish)",
                  eng.model_name, name)
     try:
         await asyncio.to_thread(eng.switch_model, name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    except ModelLoadingError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     except Exception as exc:
-        log.exception("Cambio modello fallito")
-        raise HTTPException(status_code=500, detail=f"Impossibile caricare '{name}': {exc}. Resta attivo '{eng.model_name}'.")
+        log.exception("Model switch failed")
+        active_note = f"'{eng.model_name}' stays active." if eng.model_name else "No model is currently active."
+        raise HTTPException(status_code=500, detail=f"Could not load '{name}': {exc}. {active_note}")
     return {"current": eng.model_name, "device": eng.device, "compute_type": eng.compute_type}
 
 
 @app.post("/api/transcribe")
 async def transcribe_file(request: Request, language: str | None = Query(default=None),
                           initial_prompt: str | None = Query(default=None)):
-    eng = get_engine()
+    eng = get_engine(require_ready=True)
     # Il corpo va letto prima di rispondere con un errore: se il server chiude senza leggerlo,
     # su Windows il client riceve un "connection reset" invece del messaggio 400.
     body = await request.body()
@@ -1229,25 +1606,30 @@ async def transcribe_file(request: Request, language: str | None = Query(default
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     if not body:
-        raise HTTPException(status_code=400, detail="Corpo vuoto: invia i bytes di un file audio (wav, mp3, m4a, ogg, webm...)")
+        raise HTTPException(status_code=400, detail="Empty body: send the bytes of an audio file (wav, mp3, m4a, ogg, webm...)")
     if len(body) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail=f"File troppo grande (max {MAX_UPLOAD_BYTES // 2**20} MB)")
+        raise HTTPException(status_code=413, detail=f"File too large (max {MAX_UPLOAD_BYTES // 2**20} MB)")
 
     try:
         audio = await asyncio.to_thread(decode_bytes, body)
     except Exception as exc:
-        log.warning("Upload non decodificabile (%d bytes): %s", len(body), exc)
-        raise HTTPException(status_code=400, detail=f"Audio non valido o formato non supportato: {exc}")
+        log.warning("Upload could not be decoded (%d bytes): %s", len(body), exc)
+        raise HTTPException(status_code=400, detail=f"Invalid audio or unsupported format: {exc}")
     if audio.size < SAMPLE_RATE // 10:
-        raise HTTPException(status_code=400, detail="Audio troppo corto (meno di 0,1 s)")
+        raise HTTPException(status_code=400, detail="Audio too short (under 0.1 s)")
 
-    log.info("Upload: %.1f s di audio, lingua=%s, prompt=%s", audio.size / SAMPLE_RATE, lang or "auto", bool(prompt))
+    log.info("Upload: %.1f s of audio, language=%s, prompt=%s", audio.size / SAMPLE_RATE, lang or "auto", bool(prompt))
     try:
         result = await asyncio.to_thread(eng.transcribe, audio, lang, prompt)
+    except RuntimeError as exc:
+        if "not loaded" in str(exc).lower():
+            raise HTTPException(status_code=503, detail=str(exc))
+        detail = _format_transcription_error(exc, eng, "upload", audio_seconds=audio.size / SAMPLE_RATE)
+        raise HTTPException(status_code=500, detail=detail)
     except Exception as exc:
-        log.exception("Errore di trascrizione")
-        raise HTTPException(status_code=500, detail=f"Errore di trascrizione: {exc}")
-    log.info("Upload trascritto in %.2f s: %s", result["processing_seconds"], result["text"][:120])
+        detail = _format_transcription_error(exc, eng, "upload", audio_seconds=audio.size / SAMPLE_RATE)
+        raise HTTPException(status_code=500, detail=detail)
+    log.info("Upload transcribed in %.2f s: %s", result["processing_seconds"], result["text"][:120])
     return result
 
 
@@ -1269,25 +1651,25 @@ async def rewrite(request: Request):
         if not isinstance(data, dict):
             raise ValueError
     except ValueError:
-        raise HTTPException(status_code=400, detail='Corpo atteso: {"text": "...", "style": "pulizia"}')
+        raise HTTPException(status_code=400, detail='Expected body: {"text": "...", "style": "pulizia"}')
     text = str(data.get("text") or "").strip()
     style = str(data.get("style") or "pulizia").strip()
     model = str(data.get("model") or LLM_MODEL).strip()
     if not text:
-        raise HTTPException(status_code=400, detail="Nessun testo da riscrivere: registra o trascrivi prima qualcosa.")
+        raise HTTPException(status_code=400, detail="No text to rewrite: record or transcribe something first.")
     if len(text) > MAX_REWRITE_CHARS:
-        raise HTTPException(status_code=413, detail=f"Testo troppo lungo ({len(text)} caratteri, max {MAX_REWRITE_CHARS}).")
+        raise HTTPException(status_code=413, detail=f"Text too long ({len(text)} characters, max {MAX_REWRITE_CHARS}).")
     if style not in STYLES:
-        raise HTTPException(status_code=400, detail=f"Stile sconosciuto: '{style}'. Disponibili: {', '.join(STYLES)}")
+        raise HTTPException(status_code=400, detail=f"Unknown style: '{style}'. Available: {', '.join(STYLES)}")
     if not LLM_MODEL_RE.match(model):
-        raise HTTPException(status_code=400, detail=f"Nome di modello LLM non valido: '{model[:100]}'")
-    log.info("Riscrittura: stile=%s, %d caratteri, modello LLM=%s", style, len(text), model)
+        raise HTTPException(status_code=400, detail=f"Invalid LLM model name: '{model[:100]}'")
+    log.info("Rewrite: style=%s, %d characters, LLM model=%s", style, len(text), model)
     try:
         result = await asyncio.to_thread(rewrite_text, text, style, model)
     except LLMError as exc:
-        log.warning("Riscrittura fallita (%d): %s", exc.status, exc.message)
+        log.warning("Rewrite failed (%d): %s", exc.status, exc.message)
         raise HTTPException(status_code=exc.status, detail=exc.message)
-    log.info("Riscrittura '%s' con %s pronta in %.1f s (fedeltà parole %.0f%%)", style, model, result["processing_seconds"], result["fidelity"] * 100)
+    log.info("Rewrite '%s' with %s ready in %.1f s (word fidelity %.0f%%)", style, model, result["processing_seconds"], result["fidelity"] * 100)
     return result
 
 
@@ -1297,18 +1679,18 @@ async def read_note_payload(request: Request) -> dict:
     deve coincidere con l'host: un sito esterno aperto nel browser non può scrivere file nel vault."""
     body = await request.body()  # letto prima di un eventuale errore (vedi /api/transcribe)
     if len(body) > 2 * MAX_NOTE_CHARS * 4 + 65536:
-        raise HTTPException(status_code=413, detail="Nota troppo grande.")
+        raise HTTPException(status_code=413, detail="Note too large.")
     origin = request.headers.get("origin")
     if origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
-        raise HTTPException(status_code=403, detail="Richiesta da un'altra origine rifiutata.")
+        raise HTTPException(status_code=403, detail="Request from another origin rejected.")
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
-        raise HTTPException(status_code=415, detail="Content-Type atteso: application/json")
+        raise HTTPException(status_code=415, detail="Expected Content-Type: application/json")
     try:
         data = json.loads(body)
         if not isinstance(data, dict):
             raise ValueError
     except ValueError:
-        raise HTTPException(status_code=400, detail="Corpo atteso: un oggetto JSON con rewritten_text e/o raw_text.")
+        raise HTTPException(status_code=400, detail="Expected body: a JSON object with rewritten_text and/or raw_text.")
     return data
 
 
@@ -1334,19 +1716,19 @@ async def obsidian_save(request: Request):
     vault_path = data.get("vault_path")
     subfolder = data.get("subfolder")
     if vault_path is not None and not isinstance(vault_path, str) or subfolder is not None and not isinstance(subfolder, str):
-        raise HTTPException(status_code=400, detail="'vault_path' e 'subfolder' devono essere testi.")
+        raise HTTPException(status_code=400, detail="'vault_path' and 'subfolder' must be strings.")
     vault_path = vault_path if vault_path and vault_path.strip() else OBSIDIAN_VAULT_DIR
     subfolder = OBSIDIAN_SUBFOLDER if subfolder is None else subfolder  # "" = radice del vault
     try:
         note = parse_note_request(data)
         vault, folder = resolve_note_dir(vault_path, subfolder)
         title, filename, markdown = build_obsidian_note(note, datetime.now())
-        log.info("Salvataggio nota Obsidian: '%s' in %s (%d caratteri)", filename, folder, len(markdown))
+        log.info("Saving Obsidian note: '%s' in %s (%d characters)", filename, folder, len(markdown))
         path = await asyncio.to_thread(save_note_file, vault, folder, filename, markdown)
     except NoteError as exc:
-        log.warning("Salvataggio Obsidian rifiutato: %s", exc)
+        log.warning("Obsidian save rejected: %s", exc)
         raise HTTPException(status_code=400, detail=str(exc))
-    log.info("Nota Obsidian salvata: %s", path)
+    log.info("Obsidian note saved: %s", path)
     return {
         "saved": True,
         "title": title,
@@ -1361,19 +1743,32 @@ async def obsidian_save(request: Request):
 async def ws_stream(ws: WebSocket):
     eng = ENGINE
     await ws.accept()
-    if eng is None or (eng.model is None and eng.loading is None):
-        await ws.send_json({"type": "error", "message": "Modello non ancora caricato"})
+    if eng is None or eng.model is None:
+        if eng is not None and eng.loading:
+            msg = f"Model '{eng.loading}' is currently loading, please wait."
+        elif eng is not None and eng.load_error:
+            msg = f"Model not loaded: {eng.load_error}"
+        else:
+            msg = "Model not loaded yet"
+        await ws.send_json({"type": "error", "message": msg})
         await ws.close(code=1013)
         return
 
     s = eng.settings
     client = f"{ws.client.host}:{ws.client.port}" if ws.client else "?"
-    state = {"language": eng.normalize_language(None), "initial_prompt": None}
+    try:
+        default_lang = eng.normalize_language(None)
+    except ValueError as exc:
+        log.error("WebSocket [%s] invalid default language: %s", client, exc)
+        await ws.send_json({"type": "error", "message": str(exc)})
+        await ws.close(code=1011)
+        return
+    state = {"language": default_lang, "initial_prompt": None}
     seg = Segmenter(s.rms_threshold, s.silence_duration, s.max_segment_seconds)
     queue: asyncio.Queue = asyncio.Queue()
     started = time.perf_counter()
     received_samples = 0
-    log.info("WebSocket connesso: %s", client)
+    log.info("WebSocket connected: %s", client)
 
     async def send(payload: dict) -> None:
         try:
@@ -1381,26 +1776,92 @@ async def ws_stream(ws: WebSocket):
         except Exception:
             pass  # client già disconnesso
 
+    # Anteprime: ogni segmento ha un id progressivo (utt). "partial" mostra il testo provvisorio del segmento
+    # ancora aperto; il "segment" finale con lo stesso id lo sostituisce. done = id dei segmenti già conclusi.
+    live = {"utt": 0, "done": 0, "busy": False, "partial_for": None, "partial_frames": 0}
+    first_frames = max(1, round(SAMPLE_RATE * PARTIAL_FIRST_SECONDS / Segmenter.FRAME))
+    every_frames = max(1, round(SAMPLE_RATE * PARTIAL_EVERY_SECONDS / Segmenter.FRAME))
+
     async def worker() -> None:
         while True:
             item = await queue.get()
             if item is None:
                 break
-            kind, audio, offset = item
+            kind, audio, offset, uid = item
             if kind == "flushed":
                 await send({"type": "flushed"})
                 continue
-            await send({"type": "status", "state": "transcribing", "seconds": round(len(audio) / SAMPLE_RATE, 2)})
-            try:
-                result = await asyncio.to_thread(eng.transcribe, audio, state["language"], state["initial_prompt"])
-            except Exception as exc:
-                log.exception("Errore di trascrizione (%s)", client)
-                await send({"type": "error", "message": f"Errore di trascrizione: {exc}"})
+            if kind == "clear":  # segmento chiuso senza testo finale: si toglie l'anteprima
+                await send({"type": "partial", "id": uid, "text": ""})
                 continue
-            if result["text"]:
+            if kind == "partial":
+                if uid < live["done"] or not queue.empty():
+                    continue  # superata, o c'è già un segmento finale in coda: la precedenza è sua
+                skip_reason = live_segment_skip_reason(audio, seg.rms_threshold)
+                if skip_reason:
+                    log.debug("[%s] Skipped low-energy live partial (%.2fs): %s", client, len(audio) / SAMPLE_RATE, skip_reason)
+                    continue
+                live["busy"] = True
+                try:
+                    result = await asyncio.to_thread(eng.transcribe, audio, state["language"], state["initial_prompt"], True, True)
+                except Exception as exc:
+                    if eng.device == "cuda" and _is_cuda_runtime_error(exc):
+                        _format_transcription_error(exc, eng, f"live-partial {client}", audio_seconds=len(audio) / SAMPLE_RATE)
+                    else:
+                        log.debug("Partial transcription failed (%s)", client, exc_info=True)
+                    continue
+                finally:
+                    live["busy"] = False
+                if uid >= live["done"]:
+                    await send({"type": "partial", "id": uid, "offset": round(offset, 2), "text": result["text"]})
+                continue
+            skip_reason = live_segment_skip_reason(audio, seg.rms_threshold)
+            if skip_reason:
+                log.info("[%s] Dropped low-energy live segment (%.2fs): %s", client, len(audio) / SAMPLE_RATE, skip_reason)
+                live["done"] = max(live["done"], uid + 1)
+                await send({"type": "partial", "id": uid, "text": ""})
+                continue
+            await send({"type": "status", "state": "transcribing", "seconds": round(len(audio) / SAMPLE_RATE, 2)})
+            live["busy"] = True
+            try:
+                result = await asyncio.to_thread(eng.transcribe, audio, state["language"], state["initial_prompt"], True)
+            except Exception as exc:
+                detail = _format_transcription_error(exc, eng, f"live {client}", audio_seconds=len(audio) / SAMPLE_RATE)
+                await send({"type": "error", "message": detail})
+                result = None
+            finally:
+                live["busy"] = False
+                live["done"] = max(live["done"], uid + 1)
+            if result and result["text"]:
                 log.info("[%s] %.1fs audio -> %.2fs | %s", client, result["audio_seconds"], result["processing_seconds"], result["text"])
-                await send({"type": "segment", "offset": round(offset, 2), **result})
+                await send({"type": "segment", "id": uid, "offset": round(offset, 2), **result})
+            else:
+                await send({"type": "partial", "id": uid, "text": ""})
             await send({"type": "status", "state": "listening"})
+
+    def queue_final(audio: np.ndarray, offset: float) -> None:
+        queue.put_nowait(("audio", audio, offset, live["utt"]))
+        live["utt"] += 1
+
+    def maybe_partial() -> None:
+        """Dopo ogni pacchetto: accoda un'anteprima del segmento aperto se è cresciuto abbastanza e il modello è libero."""
+        if not seg.active:
+            if live["partial_for"] == live["utt"]:  # il segmento si è chiuso senza produrre un finale
+                queue.put_nowait(("clear", None, 0.0, live["utt"]))
+            live["partial_for"], live["partial_frames"] = None, 0
+            return
+        if live["partial_for"] != live["utt"]:
+            live["partial_frames"] = 0  # nuovo segmento
+        n = len(seg.frames)
+        if n < (first_frames if live["partial_frames"] == 0 else live["partial_frames"] + every_frames):
+            return
+        if live["busy"] or not queue.empty() or seg.silent_run >= 3:
+            return  # modello occupato, finale in coda, o già in pausa (il finale arriva a breve)
+        snap = seg.snapshot()
+        if snap is None or snap[2] < seg.min_speech_frames:
+            return
+        queue.put_nowait(("partial", snap[0], snap[1], live["utt"]))
+        live["partial_for"], live["partial_frames"] = live["utt"], n
 
     worker_task = asyncio.create_task(worker())
     await send({"type": "ready", "language": state["language"] or "auto", "rms_threshold": seg.rms_threshold})
@@ -1414,15 +1875,16 @@ async def ws_stream(ws: WebSocket):
             if msg.get("bytes") is not None:
                 raw = msg["bytes"]
                 if len(raw) == 0 or len(raw) % 4 or len(raw) > MAX_WS_CHUNK_BYTES:
-                    await send({"type": "error", "message": f"Pacchetto audio non valido ({len(raw)} bytes): atteso float32 mono 16 kHz, max {MAX_WS_CHUNK_BYTES} bytes"})
+                    await send({"type": "error", "message": f"Invalid audio packet ({len(raw)} bytes): expected float32 mono 16 kHz, max {MAX_WS_CHUNK_BYTES} bytes"})
                     continue
                 samples = np.frombuffer(raw, dtype=np.float32)
                 if not np.all(np.isfinite(samples)):
-                    await send({"type": "error", "message": "Pacchetto audio con valori non finiti (NaN/Inf) scartato"})
+                    await send({"type": "error", "message": "Audio packet with non-finite values (NaN/Inf) dropped"})
                     continue
                 received_samples += samples.size
                 for audio, offset in seg.feed(np.clip(samples, -1.0, 1.0)):
-                    await queue.put(("audio", audio, offset))
+                    queue_final(audio, offset)
+                maybe_partial()
                 continue
 
             text = msg.get("text")
@@ -1431,9 +1893,9 @@ async def ws_stream(ws: WebSocket):
             try:
                 data = json.loads(text)
                 if not isinstance(data, dict):
-                    raise ValueError("atteso un oggetto JSON")
+                    raise ValueError("expected a JSON object")
             except ValueError as exc:
-                await send({"type": "error", "message": f"Messaggio JSON non valido: {exc}"})
+                await send({"type": "error", "message": f"Invalid JSON message: {exc}"})
                 continue
 
             kind = data.get("type")
@@ -1446,41 +1908,47 @@ async def ws_stream(ws: WebSocket):
                     if "rms_threshold" in data:
                         thr = float(data["rms_threshold"])
                         if not (0.0005 <= thr <= 0.5):
-                            raise ValueError("rms_threshold deve essere tra 0.0005 e 0.5")
+                            raise ValueError("rms_threshold must be between 0.0005 and 0.5")
                         seg.rms_threshold = thr
                 except (TypeError, ValueError) as exc:
                     await send({"type": "error", "message": str(exc)})
                     continue
-                log.info("[%s] config: lingua=%s soglia=%.4f prompt=%r", client, state["language"] or "auto",
+                log.info("[%s] config: language=%s threshold=%.4f prompt=%r", client, state["language"] or "auto",
                          seg.rms_threshold, state["initial_prompt"])
                 await send({"type": "config_ok", "language": state["language"] or "auto",
                             "rms_threshold": seg.rms_threshold, "initial_prompt": state["initial_prompt"] or ""})
             elif kind == "flush":
                 result = seg.flush()
                 if result is not None:
-                    await queue.put(("audio", result[0], result[1]))
-                await queue.put(("flushed", None, 0.0))
+                    queue_final(result[0], result[1])
+                maybe_partial()  # segmento chiuso: toglie un'anteprima rimasta senza finale
+                queue.put_nowait(("flushed", None, 0.0, live["utt"]))
             elif kind == "ping":
                 await send({"type": "pong"})
             else:
-                await send({"type": "error", "message": f"Tipo di messaggio sconosciuto: {kind!r}"})
+                await send({"type": "error", "message": f"Unknown message type: {kind!r}"})
     except WebSocketDisconnect:
         pass
-    except Exception:
-        log.exception("Errore WebSocket (%s)", client)
+    except Exception as exc:
+        log.exception("WebSocket error (%s)", client)
+        await send({"type": "error", "message": f"WebSocket error: {exc}"})
+        try:
+            await ws.close(code=1011)
+        except Exception:
+            pass
     finally:
-        await queue.put(None)
+        queue.put_nowait(None)
         try:
             await asyncio.wait_for(worker_task, timeout=120)
         except (asyncio.TimeoutError, Exception):
             worker_task.cancel()
-        log.info("WebSocket chiuso: %s (%.0f s di audio ricevuto in %.0f s)", client, received_samples / SAMPLE_RATE, time.perf_counter() - started)
+        log.info("WebSocket closed: %s (%.0f s of audio received in %.0f s)", client, received_samples / SAMPLE_RATE, time.perf_counter() - started)
 
 
 @app.exception_handler(Exception)
 async def unhandled(_: Request, exc: Exception):
-    log.exception("Errore non gestito")
-    return JSONResponse(status_code=500, content={"detail": f"Errore interno: {exc}"})
+    log.exception("Unhandled error")
+    return JSONResponse(status_code=500, content={"detail": f"Internal error: {exc}"})
 
 
 # --------------------------------------------------------------------------- #
@@ -1490,9 +1958,9 @@ def port_type(value: str) -> int:
     try:
         port = int(value)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"porta non numerica: {value!r}")
+        raise argparse.ArgumentTypeError(f"port is not a number: {value!r}")
     if not 1 <= port <= 65535:
-        raise argparse.ArgumentTypeError(f"porta fuori intervallo (1-65535): {port}")
+        raise argparse.ArgumentTypeError(f"port out of range (1-65535): {port}")
     return port
 
 
@@ -1518,37 +1986,41 @@ def open_listen_sockets(host: str, port: int) -> list[socket.socket]:
     try:
         socks = [bind_socket(host, port)]
     except OSError as exc:
-        log.error("La porta %d su %s è già occupata o non disponibile (%s).", port, host, exc)
-        log.error("Chiudi il processo che la usa (PowerShell: Get-NetTCPConnection -LocalPort %d | Select OwningProcess) "
-                  "oppure avvia con un'altra porta:  python app.py --port %d", port, port + 1)
+        log.error("Port %d on %s is already in use or unavailable (%s).", port, host, exc)
+        log.error("Close the process using it (PowerShell: Get-NetTCPConnection -LocalPort %d | Select OwningProcess) "
+                  "or start on another port:  python app.py --port %d", port, port + 1)
         sys.exit(1)
     if host in ("127.0.0.1", "localhost") and socket.has_ipv6:
         try:
             socks.append(bind_socket("::1", port))
         except OSError as exc:
-            log.info("Ascolto solo su IPv4 (::1 non disponibile: %s)", exc)
+            log.info("Listening on IPv4 only (::1 unavailable: %s)", exc)
     return socks
 
 
 def parse_args() -> Settings:
-    p = argparse.ArgumentParser(description="Trascrizione vocale fedele con faster-whisper + riscrittura con LLM locale")
-    p.add_argument("--host", default="127.0.0.1", help="indirizzo di ascolto (default 127.0.0.1)")
-    p.add_argument("--port", type=port_type, default=8000, help="porta HTTP (default 8000)")
-    p.add_argument("--model", default="large-v3", help="tiny, base, small, medium, large-v3, turbo... (default large-v3)")
+    p = argparse.ArgumentParser(description="Pensieve: faithful voice transcription with faster-whisper + rewriting with a local LLM")
+    p.add_argument("--host", default="127.0.0.1", help="listen address (default 127.0.0.1)")
+    p.add_argument("--port", type=port_type, default=8000, help="HTTP port (default 8000)")
+    p.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=f"tiny, base, small, medium, large-v3, large-v3-turbo, turbo... (default {DEFAULT_MODEL})",
+    )
     p.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
-    p.add_argument("--compute-type", default="auto", help="auto, float16, int8_float16, int8, float32")
-    p.add_argument("--language", default="it", help="lingua predefinita, es. it, en, oppure auto")
+    p.add_argument("--compute-type", default=DEFAULT_COMPUTE_TYPE, help=f"auto, float16, int8_float16, int8, float32 (default {DEFAULT_COMPUTE_TYPE})")
+    p.add_argument("--language", default="it", help="default language, e.g. it, en, or auto")
     p.add_argument("--beam-size", type=int, default=5)
-    p.add_argument("--rms-threshold", type=float, default=0.015, help="soglia di voce (RMS) predefinita")
-    p.add_argument("--silence", type=float, default=0.5, help="secondi di silenzio che chiudono un segmento")
-    p.add_argument("--max-segment", type=float, default=15.0, help="durata massima di un segmento in secondi")
+    p.add_argument("--rms-threshold", type=float, default=0.015, help="default voice threshold (RMS)")
+    p.add_argument("--silence", type=float, default=0.4, help="seconds of silence that close a segment")
+    p.add_argument("--max-segment", type=float, default=8.0, help="maximum segment length in seconds")
     a = p.parse_args()
     if a.beam_size < 1:
-        p.error("--beam-size deve essere >= 1")
+        p.error("--beam-size must be >= 1")
     if not 0.0005 <= a.rms_threshold <= 0.5:
-        p.error("--rms-threshold deve essere tra 0.0005 e 0.5")
+        p.error("--rms-threshold must be between 0.0005 and 0.5")
     if a.silence <= 0 or not 1 <= a.max_segment <= 30:
-        p.error("--silence deve essere > 0 e --max-segment tra 1 e 30")
+        p.error("--silence must be > 0 and --max-segment between 1 and 30")
     return Settings(a.host, a.port, a.model, a.device, a.compute_type, a.language, a.beam_size,
                     a.rms_threshold, a.silence, a.max_segment)
 
@@ -1557,9 +2029,26 @@ class ExitAwareServer(uvicorn.Server):
     """Chiude gli stream dei log appena arriva Ctrl+C. Uvicorn aspetta che tutte le connessioni finiscano prima
     di eseguire lo shutdown del lifespan: uno stream SSE aperto lo bloccherebbe per sempre."""
 
+    def __init__(self, config: uvicorn.Config, on_started=None) -> None:
+        super().__init__(config)
+        self._on_started = on_started
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets=sockets)
+        if self._on_started is not None:
+            self._on_started()
+
     def handle_exit(self, sig, frame) -> None:
         LOG_BROADCASTER.closed = True
         super().handle_exit(sig, frame)
+
+
+def _close_sockets(sockets: list[socket.socket]) -> None:
+    for sock in sockets:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 def main() -> None:
@@ -1568,33 +2057,67 @@ def main() -> None:
     sockets = open_listen_sockets("127.0.0.1" if settings.host == "localhost" else settings.host, settings.port)
 
     engine = Engine(settings)
-    try:
-        engine.load()
-        engine.normalize_language(None)  # valida --language
-    except ValueError as exc:
-        log.error("%s", exc)
-        sys.exit(2)
-    except Exception as exc:
-        log.error("%s", exc)
-        log.error("Controlla il nome del modello e la connessione (il primo download arriva da huggingface.co).")
-        sys.exit(1)
+    engine.loading = settings.model
     ENGINE = engine
 
-    status = llm_status()
-    if status["available"] and status["model_installed"]:
-        log.info("LLM locale pronto: %s su %s", LLM_MODEL, LLM_BASE_URL)
-    else:
-        log.warning("Riscrittura AudioPen non disponibile finché l'LLM non è pronto: %s", status["message"])
-
     shown_host = "localhost" if settings.host in ("127.0.0.1", "0.0.0.0") else settings.host
-    log.info("Server pronto:  http://%s:%d   (Ctrl+C per fermare)", shown_host, settings.port)
+    startup_exit_code = 0
+    config = uvicorn.Config(
+        app,
+        log_level="warning",
+        ws_max_size=MAX_WS_CHUNK_BYTES * 2,
+        ws_per_message_deflate=False,
+        ws_ping_interval=30.0,
+        ws_ping_timeout=30.0,
+    )
+    install_log_broadcaster()  # dopo Config: il dictConfig di uvicorn sostituisce gli handler di "uvicorn"
+
+    def _startup_load() -> None:
+        nonlocal startup_exit_code
+        try:
+            engine.load()
+        except ValueError as exc:
+            log.error("%s", exc)
+            startup_exit_code = 2
+            LOG_BROADCASTER.closed = True
+            server.should_exit = True
+            return
+        except Exception as exc:
+            log.error("%s", exc)
+            log.error("Check the model name, compute type, and your connection (the first download comes from huggingface.co).")
+            startup_exit_code = 1
+            LOG_BROADCASTER.closed = True
+            server.should_exit = True
+            return
+
+        try:
+            status = llm_status()
+            if status["available"] and status["model_installed"]:
+                log.info("Local LLM ready: %s at %s", LLM_MODEL, LLM_BASE_URL)
+            else:
+                log.warning("Rewriting unavailable until the LLM is ready: %s", status["message"])
+        except Exception as exc:
+            log.warning("Could not check local LLM status at startup: %s", exc)
+
+        log.info("Pensieve ready:  http://%s:%d   (Ctrl+C to stop)", shown_host, settings.port)
+
+    def _start_loader() -> None:
+        log.info("Pensieve starting: http://%s:%d (loading model '%s'...)", shown_host, settings.port, settings.model)
+        threading.Thread(target=_startup_load, name="model-loader", daemon=True).start()
+
+    server = ExitAwareServer(config, on_started=_start_loader)
     try:
-        config = uvicorn.Config(app, log_level="warning", ws_max_size=MAX_WS_CHUNK_BYTES * 2)
-        install_log_broadcaster()  # dopo Config: il dictConfig di uvicorn sostituisce gli handler di "uvicorn"
-        ExitAwareServer(config).run(sockets=sockets)
+        server.run(sockets=sockets)
     except KeyboardInterrupt:
         pass
-    log.info("Server arrestato.")
+    except Exception as exc:
+        log.exception("Server stopped due to an unexpected error: %s", exc)
+        sys.exit(1)
+    finally:
+        _close_sockets(sockets)
+    if startup_exit_code:
+        sys.exit(startup_exit_code)
+    log.info("Pensieve stopped.")
 
 
 if __name__ == "__main__":

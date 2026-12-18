@@ -1,9 +1,11 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trascrizione live · faster-whisper</title>
+<title>Pensieve · Live transcription</title>
+<link rel="icon" type="image/png" href="/pensieve_logo.png">
+<link rel="apple-touch-icon" href="/pensieve_logo.png">
 <style>
   /* ---- Token: registratore vintage moderno — frontale caldo, bordi netti, niente ombre ----
      Testo e colori di stato verificati ≥ 4.5:1 sullo sfondo su cui compaiono (chiaro e scuro).
@@ -53,6 +55,10 @@
   .chip.llm { padding-right: 8px; }
   .chip .chip-k { font: 600 11px var(--mono); letter-spacing: .06em; text-transform: uppercase; }
   h1 { font-size: 21px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+  /* logo: square tile (grey ground, white cassette), framed so it sits cleanly on both themes */
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .brand-logo { display: block; flex: none; height: 26px; width: auto; aspect-ratio: 1; object-fit: contain;
+    border-radius: 5px; border: 1px solid var(--line); background: var(--soft); }
   h2 { font-size: 15px; margin: 0; }
   #engine { font: 12px var(--mono); color: var(--muted); }
   .panel { background: var(--panel); border: var(--bw) solid var(--edge); border-radius: var(--radius-lg); padding: 16px; margin-top: 16px; }
@@ -127,20 +133,6 @@
   body[data-state=error] .band { background: var(--err); color: var(--on-err); border-bottom-color: var(--err); }
   body[data-state=error] .band-ico { background: currentColor; border-radius: 1px; transform: rotate(45deg); }
   body[data-state=offline] .band { background: var(--ink); color: var(--bg); border-bottom-color: var(--ink); }
-  /* Bobine: pixel art a contorni netti, ombra a spostamento senza blur. Ogni bobina gira sul proprio centro.
-     Due rotazioni annidate: .reel a velocità base, .reel-boost si aggiunge con voce forte. Le due si attivano solo
-     con play-state (mai cambiando la durata), quindi la velocità cambia senza scatti di posizione. */
-  :root { --reel-shadow: rgba(21, 20, 18, .5); }
-  @media (prefers-color-scheme: dark) { :root { --reel-shadow: rgba(0, 0, 0, .75); } }
-  .band-reels { flex: none; width: 46px; height: 20px; margin-left: auto; overflow: visible;
-                filter: drop-shadow(2px 2px 0 var(--reel-shadow)); }
-  .band-reels .reel, .band-reels .reel-boost { transform-box: fill-box; transform-origin: center;
-                animation: reel-spin linear infinite paused; }
-  .band-reels .reel { animation-duration: 2.4s; }
-  .band-reels .reel-boost { animation-duration: 3s; }
-  body[data-state=listening] .band-reels .reel { animation-play-state: running; }
-  body[data-state=listening] .band-reels.boost .reel-boost { animation-play-state: running; }
-  @keyframes reel-spin { to { transform: rotate(360deg); } }
   @keyframes band-pulse { 50% { opacity: .25; } }
   @keyframes band-bar { 0%, 100% { transform: scaleY(.35); } 50% { transform: scaleY(1); } }
 
@@ -173,10 +165,26 @@
   body[data-state=offline] .meter:not(.preview), body[data-state=idle] .meter:not(.preview) { opacity: .45; }
   @keyframes meter-sweep { to { background-position: 17px 0; } }
 
+  /* ---- Istogramma audio live stile Windows Media Player: compatto, attivo solo in registrazione, contain: strict ---- */
+  .spec-wrap { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .spec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+               font: 10.5px/13px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+  .spec-head-left { display: inline-flex; align-items: baseline; gap: 6px; }
+  .spec-head .spec-k { font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+  .spec-head b { font-weight: 600; color: var(--ink); }
+  body[data-state=listening] .spec-head b { color: var(--rec); }
+  .spec-box { position: relative; height: 48px; background: var(--display-bg); border: var(--bw) solid var(--edge);
+              border-radius: var(--radius); overflow: hidden; contain: strict;
+              transition: opacity var(--t-slow) var(--ease), border-color var(--t-slow) var(--ease); }
+  .spec-box canvas { display: block; width: 100%; height: 100%; }
+  body[data-state=listening] .spec-box { border-color: var(--rec-fill); }
+  body[data-state=offline] .spec-box, body[data-state=idle] .spec-box { opacity: .45; }
+
   .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
   .context { margin-top: 14px; }
-  .views { display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px; }
-  @media (min-width: 900px) { .views { grid-template-columns: 1fr 1fr; } }
+  /* Le due colonne del centro stanno affiancate finché c'è posto (≥ 2 × 340 px), poi si impilano:
+     la trascrizione fedele resta sempre la prima, la più vicina al nastro. */
+  .views { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
   .views .panel { margin-top: 0; display: flex; flex-direction: column; min-width: 0; }
   /* Header delle due colonne alla stessa altezza: i testi partono alla stessa riga. */
   .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 46px; margin-bottom: 10px;
@@ -185,13 +193,14 @@
   .head-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
   .head-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
   .scroll { flex: 1; min-height: 260px; max-height: 60vh; overflow-y: auto; }
-  #transcript:empty::before { content: "Il testo esatto, con i tempi, apparirà qui. Premi «● REC», parla e fai una breve pausa."; color: var(--muted); font: 14px/1.5 var(--sans); }
+  #transcript:empty::before { content: "The exact text, with timestamps, will appear here. Press “● REC”, speak, then pause briefly."; color: var(--muted); font: 14px/1.5 var(--sans); }
   /* Colonna dei tempi: larghezza fissa in caratteri monospazio, regge anche «100:00» e oltre. */
   .seg { padding: 9px 0; border-bottom: var(--bw) solid var(--line); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 14px; align-items: baseline;
          animation: seg-in var(--t-slow) var(--ease); }
   .seg:last-child { border-bottom: 0; }
   .seg time { font: 12px var(--mono); color: var(--muted); min-width: 7ch; text-align: right; font-variant-numeric: tabular-nums; }
   .seg .txt { font: 17px/1.6 var(--serif); }
+  .seg.partial .txt { color: var(--muted); font-style: italic; }
   .seg .meta { font: 11px/1.5 var(--mono); color: var(--muted); display: none; margin-top: 2px; }
   .seg:hover .meta, .seg:focus-within .meta, #transcript.show-meta .seg .meta { display: block; }
   @keyframes seg-in { from { opacity: 0; transform: translateY(3px); } }
@@ -287,7 +296,7 @@
   .log { --t-bg: #141311; --t-ink: #e7e5de; --t-dim: #928e84; --t-warn: #f2c94c; --t-err: #ff8a8a;
          background: var(--t-bg); color: var(--t-ink); font: 12.5px/1.55 var(--mono); border: var(--bw) solid var(--edge); border-radius: var(--radius);
          height: 320px; min-height: 120px; resize: vertical; overflow: auto; padding: 8px 0; }
-  .log:empty::before { content: "Nessuna riga da mostrare."; color: var(--t-dim); padding: 0 12px; }
+  .log:empty::before { content: "No lines to show."; color: var(--t-dim); padding: 0 12px; }
   .log .ln { display: grid; grid-template-columns: 7.5em 3.6em minmax(0, 1fr); gap: 10px; padding: 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .log .ln:hover { background: rgba(255,255,255,.05); }
   .log .ln[hidden] { display: none; }
@@ -302,191 +311,372 @@
   .log-jump { position: absolute; right: 18px; bottom: 12px; font: 12px var(--mono); background: var(--ink); border-color: var(--ink); color: var(--bg); animation: pop-in var(--t) var(--ease); }
   .log-jump[hidden] { display: none; }
 
+  /* ---- Schermata di avvio: copre lo spazio di lavoro finché /health non conferma il modello pronto ---- */
+  .boot-screen { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 24px;
+                 background: var(--bg); color: var(--ink);
+                 transition: opacity var(--t-slow) var(--ease), visibility var(--t-slow) var(--ease); }
+  .boot-screen.done { opacity: 0; visibility: hidden; pointer-events: none; }
+  .boot-screen[hidden] { display: none; }
+  .boot-card { width: min(380px, 100%); background: var(--panel); border: var(--bw) solid var(--edge);
+               border-radius: var(--radius-lg); padding: 24px 22px 20px; display: flex; flex-direction: column; gap: 16px; }
+  .boot-brand { display: flex; align-items: center; gap: 12px; }
+  .boot-logo { display: block; flex: none; width: 42px; height: 42px; object-fit: contain;
+               border-radius: 6px; border: 1px solid var(--line); background: var(--soft); }
+  .boot-title { font-size: 20px; font-weight: 650; line-height: 1.2; letter-spacing: -0.01em; }
+  .boot-sub { font: 12px/1.3 var(--mono); color: var(--muted); margin-top: 2px; }
+  .boot-bar { position: relative; height: 6px; background: var(--well); border: 1px solid var(--edge);
+              border-radius: var(--radius); overflow: hidden; }
+  .boot-bar::after { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 38%;
+                     background: var(--proc); border-radius: var(--radius);
+                     animation: boot-sweep 1.2s var(--ease) infinite; }
+  @keyframes boot-sweep { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
+  .boot-meta { display: flex; flex-direction: column; gap: 3px; }
+  #bootStatus { font: 600 13px/1.35 var(--mono); color: var(--ink); }
+  #bootDetail { font-size: 12.5px; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+
   /* Movimento ridotto: niente animazioni né transizioni, spie e indicatori fermi. */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
-    .band-ico, .band-spin i, .meter::after, .band-reels .reel, .band-reels .reel-boost { animation: none !important; }
+    .band-ico, .band-spin i, .meter::after { animation: none !important; }
+    .boot-bar::after { animation: none !important; width: 100%; transform: none !important; opacity: .45; }
   }
+
+  /* ---- Tre zone: bobine a sinistra · frasi trascritte e riscrittura al centro · registrazione e log a destra ----
+     L'ordine nel DOM segue quello visivo (bobine decorative aria-hidden, poi testo, poi comandi). */
+  /* Cruscotto centrato: larghezza massima, margini laterali uguali e padding orizzontale simmetrico e fluido. */
+  main { width: 100%; max-width: 1720px; margin-inline: auto; padding-inline: clamp(12px, 2vw, 32px); }
+  /* Colonna destra più larga e fluida (≈ 30 % del viewport, 320–540 px): etichette, prompt e righe di log respirano;
+     il centro resta minmax(0, 1fr) e non va mai in overflow orizzontale. */
+  .deck { --side-w: clamp(320px, 30vw, 540px);
+          display: grid; grid-template-columns: auto minmax(0, 1fr) var(--side-w); grid-template-areas: "reels center side";
+          gap: 16px; align-items: stretch; margin-top: 16px; width: 100%; margin-inline: auto; }
+  .side #prompt { min-height: 96px; line-height: 1.45; }
+  .center { grid-area: center; min-width: 0; display: flex; flex-direction: column; }
+  .center .views { flex: 1 1 auto; }
+  .side { grid-area: side; min-width: 0; }
+  .side > .panel:first-child { margin-top: 0; }
+  /* Piastra stretta: REC e contatore sulla prima riga, il meter a tutta larghezza, lettura dB e «Importa file…» sotto. */
+  .side .rec-row { row-gap: 8px; }
+  .side .counter { flex: 1 1 auto; justify-content: center; }
+  .side .meter-wrap { flex: 1 1 100%; }
+  .side #importFile { margin-left: auto; }
+  .side details.sub .row > label:not(.inline) { flex: 1 1 140px; }
+  .side details.sub .row select { width: 100%; min-width: 0; }
+  .side .obs-grid { grid-template-columns: 1fr; }
+  .side .log .ln { grid-template-columns: 5.6em 3.4em minmax(0, 1fr); gap: 8px; padding: 0 10px; }
+
+  /* ---- Frasi sul nastro: escono dalla bobina, scendono col nastro e confluiscono nella trascrizione fedele ----
+     Strato fisso sopra la pagina, senza eventi del puntatore; ogni breve frase è un'etichetta mono come un cartellino
+     incollato sul nastro. Il testo vero è già nel DOM: qui si anima solo una copia decorativa. */
+  #tapeFlow { position: fixed; inset: 0; pointer-events: none; z-index: 6; overflow: hidden; contain: strict; }
+  .tape-word { position: absolute; left: 0; top: 0; white-space: nowrap; will-change: transform, opacity;
+               font: 600 11px/1.35 var(--mono); letter-spacing: .02em; padding: 0 4px; border-radius: 2px;
+               background: var(--display-bg); color: var(--display-on); border: 1px solid var(--edge); }
+  .seg .txt { transition: color var(--t-slow) var(--ease); }
+  /* Il testo vero è leggibile da subito: mentre i cartellini atterrano si accende solo l'ora del segmento. */
+  .seg.tape-in time { color: var(--rec); }
+
+  /* ---- Sidebar delle bobine: colonna verticale a sinistra, a tutta altezza dell'area di lavoro ----
+     Due bobine ASCII/box-drawing collegate dal nastro. I frame li scrive lo script (solo testo, in <pre> a misura
+     fissa con contain: strict → nessun reflow fuori dalla sidebar). Si muovono solo con data-state="listening". */
+  .reels { grid-area: reels; --reel-fs: 13px; --reel-lh: 1.15; --reel-cols: 31;
+           padding: 10px 10px 12px; background: var(--panel); color: var(--muted);
+           border: var(--bw) solid var(--edge); border-radius: var(--radius-lg);
+           font: var(--reel-fs)/var(--reel-lh) var(--mono); overflow: hidden;
+           transition: color var(--t-slow) var(--ease), border-color var(--t-slow) var(--ease); }
+  .reel-stack { position: sticky; top: 16px; display: flex; flex-direction: column;
+                width: calc(var(--reel-cols) * 1ch); height: min(calc(100vh - 32px), 100%); min-height: calc(38 * var(--reel-lh) * 1em); }
+  .reel-cap { flex: none; display: flex; justify-content: space-between; margin: 0 0 8px; padding-bottom: 6px;
+              border-bottom: var(--bw) solid var(--line); font: 600 10.5px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+  .reel-cap b { font-weight: 600; color: var(--ink); }
+  .reel-art { margin: 0; font: inherit; white-space: pre; contain: strict; overflow: hidden; flex: none;
+              width: calc(var(--reel-cols) * 1ch); height: calc(15 * var(--reel-lh) * 1em); color: var(--ink); }
+  .reel-tape { flex: 1 1 auto; min-height: calc(5 * var(--reel-lh) * 1em); height: auto; }
+  .reel-art.reel-tape { color: var(--muted); }
+  body[data-state=listening] .reels { border-color: var(--rec-fill); }
+  body[data-state=listening] .reel-cap b { color: var(--rec); }
+  body[data-state=listening] .reel-art.reel-tape { color: var(--ink); }
+  body[data-state=offline] .reel-art, body[data-state=idle] .reel-art { opacity: .55; }
+  /* Bobina superiore che «emette» una frase: solo un cambio di colore d'accento, istantaneo. Niente alone,
+     text-shadow, filter, will-change o transition: il <pre> è già ridipinto a ogni frame di rotazione, quindi
+     un colore pieno diverso non aggiunge lavoro, mentre un livello composito sovrapposto (o un blur) forzava
+     la promozione del testo e repaint del gradiente. */
+  #reelTop.reel-glow { color: color-mix(in srgb, var(--rec) 65%, var(--ink)); }
+  @media (prefers-reduced-motion: reduce) { #reelTop.reel-glow { color: var(--ink); } }
+  /* Schermi medi: bobine più piccole, le due colonne di testo restano larghe. Stretti: la sidebar si ritira
+     (lo stato resta nella banda e nel pulsante REC) e l'animazione si ferma. */
+  /* Scaglioni del font: la sidebar resta a 31 colonne ma si restringe, così il centro non va mai in scroll orizzontale. */
+  @media (max-width: 1440px) { .reels { --reel-fs: 11px; } }
+  @media (max-width: 1180px) { .reels { --reel-fs: 9px; padding: 8px 7px 10px; } .reel-cap { font-size: 9px; letter-spacing: .04em; } }
+  @media (max-width: 980px) and (min-width: 900px), (max-width: 760px) { .reels { --reel-fs: 7.5px; padding: 6px 5px 8px; } .reel-cap { display: none; } }
+  /* Sotto i 900 px: registrazione in cima a tutta larghezza, bobine accanto alle frasi trascritte.
+     Sotto i 600 px: una colonna sola (registrazione, poi testo) e le bobine si ritirano. */
+  @media (max-width: 899px) { .deck { grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "side side" "reels center"; } }
+  @media (max-width: 600px) { .deck { grid-template-columns: minmax(0, 1fr); grid-template-areas: "side" "center"; } .reels { display: none; } }
+
+  /* ---- Landscape compatto, senza scroll di pagina (desktop: ≥ 900 px di larghezza e ≥ 680 px di altezza) ----
+     <main> occupa esattamente 100dvh e non scorre: header, piastra di trasporto e pannelli ripiegati restano
+     fissi, le due colonne di testo prendono tutto lo spazio che resta e scorrono al loro interno, la sidebar
+     delle bobine segue l'altezza della colonna (il nastro centrale si allunga/accorcia, le bobine scalano con dvh).
+     Ogni contenitore flex/grid intermedio ha min-height: 0, altrimenti il contenuto lo allargherebbe oltre lo schermo.
+     Sotto queste misure resta il layout a scorrimento normale, così non si taglia mai nulla. */
+  @media (min-width: 900px) and (min-height: 680px) {
+    html, body { height: 100%; overflow: hidden; }
+    main { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: 10px clamp(12px, 2vw, 32px) 12px; }
+    header { flex: none; padding-bottom: 8px; }
+    h1 { font-size: 18px; }
+    .brand-logo { height: 24px; }
+    .deck { flex: 1 1 auto; min-height: 0; margin-top: 10px; grid-template-rows: minmax(0, 1fr); gap: 12px; }
+    /* colonna destra: piastra e pannelli ripiegati a misura naturale; se l'utente li apre tutti insieme scorre
+       solo questa colonna (mai la pagina). Il centro prende tutta l'altezza e le due viste scorrono al loro interno. */
+    .side { display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
+    .side > * { flex: none; }
+    .center { min-height: 0; }
+    .panel { margin-top: 0; padding: 10px 12px; }
+    .band { margin: -10px -12px 10px; padding: 6px 12px; min-height: 32px; }
+    .rec-row { gap: 10px; }
+    #toggle { height: 42px; min-width: 132px; padding: 0 16px; font-size: 15px; border-bottom-width: 3px; }
+    .counter { height: 42px; padding: 0 12px; font-size: 19px; }
+    #importFile { padding: 7px 12px; }
+    .spec-wrap { margin-top: 6px; }
+    .spec-box { height: 42px; }
+    #fileResult { margin-top: 6px; }
+    details.sub { margin-top: 8px; padding-top: 8px; }
+    .views { flex: 1 1 auto; min-height: 0; gap: 12px; grid-auto-rows: minmax(0, 1fr); }
+    .views .panel { min-height: 0; }
+    .head { min-height: 38px; margin-bottom: 6px; padding-bottom: 6px; }
+    .scroll { flex: 1 1 auto; min-height: 0; max-height: none; }
+    .seg { padding: 7px 0; }
+    .toolbar { margin-top: 6px; padding-top: 6px; }
+    #penBusy { margin-bottom: 6px; padding: 6px 10px; }
+    /* Pannelli ripiegabili: chiusi sono una riga; aperti hanno un'altezza massima e scorrono dentro,
+       col titolo che resta in vista (padding-top 0 sul contenitore → sticky ancorato al bordo). */
+    details.panel { padding: 8px 12px; }
+    details.panel > summary .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    details.panel > summary h2 { white-space: nowrap; }
+    details.panel[open], #listenOpts[open] { max-height: 42dvh; overflow-y: auto; overscroll-behavior: contain; padding-top: 0; }
+    details.panel[open] > summary, #listenOpts[open] > summary { position: sticky; top: 0; z-index: 2; background: var(--panel); padding-top: 8px; padding-bottom: 6px; }
+    #listenOpts[open] { max-height: 46dvh; }
+    .side #prompt { min-height: clamp(84px, 13dvh, 150px); }
+    .log { height: clamp(110px, 30dvh, 340px); }
+    #logPanel[open] { max-height: 56dvh; }
+    /* Sidebar: niente sticky né altezza minima in righe — segue la riga della griglia. */
+    .reels { margin-top: 0; min-height: 0; --reel-fs: min(13px, 1.5dvh); }
+    .reel-stack { position: static; height: 100%; min-height: 0; }
+    .reel-cap { margin-bottom: 6px; padding-bottom: 4px; }
+  }
+  @media (min-width: 1181px) and (max-width: 1440px) and (min-height: 680px) { .reels { --reel-fs: min(11px, 1.5dvh); } }
+  @media (min-width: 900px) and (max-width: 1180px) and (min-height: 680px) { .reels { --reel-fs: min(9px, 1.4dvh); } }
+  @media (min-width: 900px) and (max-width: 980px) and (min-height: 680px) { .reels { --reel-fs: min(7.5px, 1.2dvh); } }
 </style>
 </head>
 <body data-state="idle">
+<div id="bootScreen" class="boot-screen" role="status" aria-live="polite" aria-busy="true">
+  <div class="boot-card">
+    <div class="boot-brand">
+      <img class="boot-logo" src="/pensieve_logo.png" alt="" width="42" height="42" decoding="async" onerror="this.remove()">
+      <div>
+        <div class="boot-title">Pensieve</div>
+        <div class="boot-sub">Live transcription</div>
+      </div>
+    </div>
+    <div class="boot-bar" aria-hidden="true"></div>
+    <div class="boot-meta">
+      <div id="bootStatus">Starting server…</div>
+      <div id="bootDetail">Connecting to Pensieve</div>
+    </div>
+  </div>
+</div>
 <main>
   <header>
-    <h1>Trascrizione live</h1>
+    <div class="brand">
+      <img class="brand-logo" src="pensieve_logo.png" alt="" width="26" height="26" decoding="async" onerror="this.remove()">
+      <h1>Pensieve</h1>
+    </div>
     <div class="header-right">
-      <label class="chip" title="Modello Whisper usato per trascrivere"><span class="chip-k">Whisper</span> <select id="model" disabled aria-label="Modello Whisper"></select></label>
-      <span id="engine">connessione al server…</span>
-      <span class="chip llm" id="llmChip" title="Stato dell'LLM locale"><span class="dot" id="llmChipDot"></span><span class="chip-k">LLM</span> <span id="llmChipText">verifica…</span></span>
+      <label class="chip" title="Whisper model used for transcription"><span class="chip-k">Whisper</span> <select id="model" disabled aria-label="Whisper model"></select></label>
+      <span id="engine">connecting to server…</span>
+      <span class="chip llm" id="llmChip" title="Local LLM status"><span class="dot" id="llmChipDot"></span><span class="chip-k">LLM</span> <span id="llmChipText">checking…</span></span>
       <div class="keys-wrap">
-        <button id="keysBtn" type="button" title="Scorciatoie da tastiera (?)" aria-label="Scorciatoie da tastiera" aria-expanded="false" aria-controls="keys">?</button>
-        <div id="keys" role="dialog" aria-label="Scorciatoie da tastiera" hidden>
-          <h3>Scorciatoie da tastiera</h3>
+        <button id="keysBtn" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="keys">?</button>
+        <div id="keys" role="dialog" aria-label="Keyboard shortcuts" hidden>
+          <h3>Keyboard shortcuts</h3>
           <dl>
-            <dt><kbd>Spazio</kbd></dt><dd>avvia / ferma la registrazione</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>Invio</kbd></dt><dd>riscrivi nello stile selezionato</dd>
-            <dt><kbd>Alt</kbd> <kbd>1</kbd>–<kbd>4</kbd></dt><dd>stile Fedele · Pulizia · Nota · Punti chiave</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>copia la versione AudioPen</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>copia la trascrizione fedele</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>salva nel vault Obsidian (o scarica il .md se il vault non è impostato)</dd>
-            <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>annulla «Svuota» (entro 10 s)</dd>
-            <dt><kbd>Esc</kbd></dt><dd>esci dal campo di testo / chiudi questo pannello</dd>
-            <dt><kbd>?</kbd></dt><dd>mostra / nascondi questo elenco</dd>
+            <dt><kbd>Space</kbd></dt><dd>start / stop recording</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Enter</kbd></dt><dd>rewrite in the selected style</dd>
+            <dt><kbd>Alt</kbd> <kbd>1</kbd>–<kbd>4</kbd></dt><dd>style Verbatim · Clean · Note · Key points</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>C</kbd></dt><dd>copy the rewrite</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>C</kbd></dt><dd>copy the verbatim transcript</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>save to the Obsidian vault (or download the .md if no vault is set)</dd>
+            <dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>undo “Clear” (within 10 s)</dd>
+            <dt><kbd>Esc</kbd></dt><dd>leave the text field / close this panel</dd>
+            <dt><kbd>?</kbd></dt><dd>show / hide this list</dd>
           </dl>
-          <p>Mentre scrivi in un campo di testo funzionano solo <kbd>Esc</kbd>, <kbd>Ctrl</kbd> <kbd>Invio</kbd> e <kbd>Ctrl</kbd> <kbd>S</kbd>, che non inseriscono caratteri.</p>
+          <p>While typing in a text field only <kbd>Esc</kbd>, <kbd>Ctrl</kbd> <kbd>Enter</kbd> and <kbd>Ctrl</kbd> <kbd>S</kbd> work, since they don’t insert characters.</p>
         </div>
       </div>
     </div>
   </header>
 
-  <section class="panel" id="controls">
-    <div class="band" id="band">
-      <span class="band-ico" aria-hidden="true"></span>
-      <span class="band-spin" aria-hidden="true"><i></i><i></i><i></i></span>
-      <span class="band-text" role="status" aria-live="polite"><span id="bandLabel">Connessione</span><span id="bandDetail">connessione al server…</span></span>
-      <svg class="band-reels" id="bandReels" viewBox="0 0 32 14" aria-hidden="true" focusable="false"
-           fill="currentColor" fill-rule="evenodd" shape-rendering="crispEdges">
-        <defs>
-          <!-- bobina pixel art centrata in (0,0): anello a gradini + 4 raggi + mozzo cavo, simmetrica → fill-box centrato -->
-          <g id="reelArt">
-            <path d="M-2 -6H2V-5H4V-4H5V-2H6V2H5V4H4V5H2V6H-2V5H-4V4H-5V2H-6V-2H-5V-4H-4V-5H-2Z
-                     M-2 -5V-4H-3V-3H-4V-2H-5V2H-4V3H-3V4H-2V5H2V4H3V3H4V2H5V-2H4V-3H3V-4H2V-5Z"/>
-            <path d="M-1 -5H1V-2H2V-1H5V1H2V2H1V5H-1V2H-2V1H-5V-1H-2V-2H-1Z M-1 -1V1H1V-1Z"/>
-          </g>
-        </defs>
-        <rect class="reel-tape" x="7" y="1" width="18" height="1"/>
-        <g class="reel"><g class="reel-boost"><use href="#reelArt" x="7" y="7"/></g></g>
-        <g class="reel"><g class="reel-boost"><use href="#reelArt" x="25" y="7"/></g></g>
-      </svg>
-    </div>
-    <div class="rec-row">
-      <button id="toggle" class="primary" disabled title="Avvia / ferma la registrazione (Spazio)"><span class="tg-ico" aria-hidden="true">●</span><span class="tg-lbl">REC</span></button>
-      <span class="counter" id="bandTime" aria-hidden="true" title="Durata della registrazione">00:00</span>
-      <div class="meter-wrap">
-        <div class="meter" id="meter" title="Livello del microfono in dBFS (−60 … 0 dB, tacche ogni 10 dB, zona calda oltre −6 dB). La zona tratteggiata è sotto soglia (pausa); la tacca scura è la soglia voce."><span class="ticks"></span><div id="level"></div><div id="thrzone"></div><div id="thrmark"></div></div>
-        <div class="meter-scale" aria-hidden="true"><span style="left:0">−60</span><span style="left:33.333%">−40</span><span style="left:66.667%">−20</span><span style="left:90%">−6</span><span style="left:100%">0 dB</span></div>
+  <div class="deck">
+    <!-- Sinistra: bobine ASCII; le parole trascritte escono dalla bobina superiore e scorrono nella trascrizione fedele -->
+    <aside class="reels" id="reels" aria-hidden="true">
+      <div class="reel-stack">
+        <div class="reel-cap"><span>Tape</span><b id="reelCap">idle</b></div>
+        <pre class="reel-art" id="reelTop"></pre>
+        <pre class="reel-art reel-tape" id="reelTape"></pre>
+        <pre class="reel-art" id="reelBottom"></pre>
       </div>
-      <span class="meter-read" id="meterRead" aria-hidden="true"></span>
-      <input id="file" type="file" accept="audio/*,video/*" hidden>
-      <button id="importFile" type="button" disabled title="Trascrivi un file audio o video: il testo si aggiunge alla trascrizione fedele, come una registrazione">Importa file…</button>
-    </div>
-    <div id="fileResult" aria-live="polite"></div>
-    <details class="sub" id="listenOpts">
-      <summary>Impostazioni di ascolto <span class="meta" id="listenSummary"></span></summary>
-      <div class="row">
-        <label>Microfono <select id="mic"><option value="">Predefinito di sistema</option></select></label>
-        <label>Lingua
-          <select id="lang">
-            <option value="auto">Rilevamento automatico</option>
-            <option value="it">Italiano</option><option value="en">English</option>
-            <option value="es">Español</option><option value="fr">Français</option>
-            <option value="de">Deutsch</option><option value="pt">Português</option>
-          </select>
-        </label>
-        <label>Soglia voce <span id="thrval">−36.5 dB</span>
-          <input id="thr" type="range" min="-54" max="-22" step="0.5" value="-36.5" aria-describedby="thrHint">
-        </label>
-        <label class="inline" title="Mostra il livello del microfono anche da fermo, solo finché questo pannello è aperto"><input type="checkbox" id="preview"> anteprima livello</label>
-      </div>
-      <div class="hint" id="thrHint">Il meter accanto a «● REC» mostra il livello del microfono in dBFS, da −60 a 0 dB. La zona tratteggiata è sotto soglia (pausa); oltre la tacca scura è voce. Con «anteprima livello» il microfono resta aperto solo finché questo pannello è aperto e non stai registrando, così puoi regolare la soglia parlando. <span id="previewNote"></span></div>
-      <label class="context">Contesto / Termini tecnici (opzionale)
-        <textarea id="prompt" rows="2" maxlength="800" placeholder="Nomi propri, sigle e termini da scrivere correttamente. Es.: Progetto Alpha, Supabase, Chiara Rossi, riunione di sprint."></textarea>
-      </label>
-      <div class="hint">Viene passato a Whisper come <code>initial_prompt</code>: aiuta a scrivere bene nomi e termini specifici. Vale anche per i file importati. Lascialo vuoto se non serve.</div>
-    </details>
-  </section>
+    </aside>
+    <!-- Centro: frasi trascritte e riscrittura -->
+    <div class="center">
+    <div class="views">
+      <section class="panel">
+        <div class="head"><div class="head-left"><h2>Verbatim transcript</h2><span class="meta" id="rawMeta"></span></div></div>
+        <div class="scroll" id="transcript" aria-live="polite"></div>
+        <div class="toolbar">
+          <label class="inline grow" title="Language, duration and processing time of each segment (always visible on hover)"><input type="checkbox" id="showMeta"> segment details</label>
+          <button class="small" id="rawCopy">Copy</button>
+          <button class="small" id="rawTxt">Download .txt</button>
+          <button class="small" id="rawMd">Download .md</button>
+          <button class="small" id="rawClear">Clear</button>
+        </div>
+      </section>
 
-  <div class="views">
-    <section class="panel">
-      <div class="head"><div class="head-left"><h2>Trascrizione fedele</h2><span class="meta" id="rawMeta"></span></div></div>
-      <div class="scroll" id="transcript" aria-live="polite"></div>
-      <div class="toolbar">
-        <label class="inline grow" title="Lingua, durata e tempo di elaborazione di ogni segmento (visibili comunque al passaggio del mouse)"><input type="checkbox" id="showMeta"> dettagli segmenti</label>
-        <button class="small" id="rawCopy">Copia</button>
-        <button class="small" id="rawTxt">Scarica .txt</button>
-        <button class="small" id="rawMd">Scarica .md</button>
-        <button class="small" id="rawClear">Svuota</button>
-      </div>
-    </section>
-
-    <section class="panel" aria-labelledby="penTitle">
-      <div class="head">
-        <h2 class="sr-only" id="penTitle">Versione AudioPen</h2>
-        <div class="styles-ctl" id="styleCtl" role="group" aria-label="Stile della versione AudioPen"></div>
-        <div class="head-right">
-          <button id="rewrite" class="primary" title="Riscrivi nello stile selezionato (Ctrl+Invio)">Riscrivi</button>
-          <div class="menu-wrap">
-            <button id="penMenuBtn" type="button" title="Modello LLM, riscrittura automatica, descrizione dello stile" aria-label="Opzioni della riscrittura" aria-expanded="false" aria-controls="penMenu">⋯</button>
-            <div id="penMenu" role="dialog" aria-label="Opzioni della riscrittura" hidden>
-              <div id="styleDesc"></div>
-              <label>Modello LLM <select id="llmModel" disabled><option value="">—</option></select></label>
-              <div id="llmStatus"><span class="dot" id="llmDot"></span><span id="llmText">verifica LLM locale…</span></div>
-              <label class="inline"><input type="checkbox" id="auto" checked> riscrivi automaticamente a fine registrazione</label>
+      <section class="panel" aria-labelledby="penTitle">
+        <div class="head">
+          <h2 class="sr-only" id="penTitle">Rewrite</h2>
+          <div class="styles-ctl" id="styleCtl" role="group" aria-label="Rewrite style"></div>
+          <div class="head-right">
+            <button id="rewrite" class="primary" title="Rewrite in the selected style (Ctrl+Enter)">Rewrite</button>
+            <div class="menu-wrap">
+              <button id="penMenuBtn" type="button" title="LLM model, automatic rewrite, style description" aria-label="Rewrite options" aria-expanded="false" aria-controls="penMenu">⋯</button>
+              <div id="penMenu" role="dialog" aria-label="Rewrite options" hidden>
+                <div id="styleDesc"></div>
+                <label>LLM model <select id="llmModel" disabled><option value="">—</option></select></label>
+                <div id="llmStatus"><span class="dot" id="llmDot"></span><span id="llmText">checking local LLM…</span></div>
+                <label class="inline"><input type="checkbox" id="auto" checked> rewrite automatically when recording stops</label>
+              </div>
             </div>
           </div>
         </div>
+        <div id="penBusy" hidden>
+          <span id="penBusyLabel">Rewriting…</span>
+          <span id="penElapsed" role="timer" aria-label="Seconds elapsed">0 s</span>
+          <button type="button" class="small" id="penCancel">Cancel</button>
+          <span class="note">“Cancel” only stops the browser from waiting for the reply: if Ollama has already started, processing may continue on the server until it finishes.</span>
+        </div>
+        <div class="scroll empty" id="pen" aria-live="polite" aria-busy="false">The cleaned-up version will appear here. Record something, pick a style and press “Rewrite”: you can regenerate it in other styles without recording again.</div>
+        <div id="penWarn"></div>
+        <div class="toolbar">
+          <span class="meta grow" id="penMeta"></span>
+          <button class="small" id="penCopy">Copy</button>
+          <button class="small" id="penTxt">Download .txt</button>
+          <button class="small" id="penMd">Download .md</button>
+          <button class="small primary" id="penSave" title="Save the note to Obsidian (Ctrl+S)">Save to vault</button>
+        </div>
+      </section>
+    </div>
+    </div>
+    <!-- Destra: piastra di registrazione, impostazioni, Obsidian, terminale -->
+    <div class="side">
+    <section class="panel" id="controls">
+      <div class="band" id="band">
+        <span class="band-ico" aria-hidden="true"></span>
+        <span class="band-spin" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="band-text" role="status" aria-live="polite"><span id="bandLabel">Connecting</span><span id="bandDetail">connecting to server…</span></span>
       </div>
-      <div id="penBusy" hidden>
-        <span id="penBusyLabel">Riscrittura in corso…</span>
-        <span id="penElapsed" role="timer" aria-label="Secondi trascorsi">0 s</span>
-        <button type="button" class="small" id="penCancel">Annulla</button>
-        <span class="note">«Annulla» smette solo di attendere la risposta nel browser: se Ollama ha già iniziato, l'elaborazione può proseguire sul server finché non termina.</span>
+      <div class="rec-row">
+        <button id="toggle" class="primary" disabled title="Start / stop recording (Space)"><span class="tg-ico" aria-hidden="true">●</span><span class="tg-lbl">REC</span></button>
+        <span class="counter" id="bandTime" aria-hidden="true" title="Recording time">00:00</span>
+        <div class="meter-wrap">
+          <div class="meter" id="meter" title="Microphone level in dBFS (−60 … 0 dB, ticks every 10 dB, hot zone above −6 dB). The hatched zone is below the threshold (pause); the dark mark is the voice threshold."><span class="ticks"></span><div id="level"></div><div id="thrzone"></div><div id="thrmark"></div></div>
+          <div class="meter-scale" aria-hidden="true"><span style="left:0">−60</span><span style="left:33.333%">−40</span><span style="left:66.667%">−20</span><span style="left:90%">−6</span><span style="left:100%">0 dB</span></div>
+        </div>
+        <span class="meter-read" id="meterRead" aria-hidden="true"></span>
+        <input id="file" type="file" accept="audio/*,video/*" hidden>
+        <button id="importFile" type="button" disabled title="Transcribe an audio or video file: the text is appended to the verbatim transcript, like a recording">Import file…</button>
       </div>
-      <div class="scroll empty" id="pen" aria-live="polite" aria-busy="false">La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo.</div>
-      <div id="penWarn"></div>
-      <div class="toolbar">
-        <span class="meta grow" id="penMeta"></span>
-        <button class="small" id="penCopy">Copia</button>
-        <button class="small" id="penTxt">Scarica .txt</button>
-        <button class="small" id="penMd">Scarica .md</button>
-        <button class="small primary" id="penSave" title="Salva la nota in Obsidian (Ctrl+S)">Salva nel Vault</button>
+      <div class="spec-wrap" aria-hidden="true">
+        <div class="spec-head">
+          <span class="spec-head-left"><span class="spec-k">Spectrum</span><b id="specState">idle</b></span>
+          <span id="specRange">0–8 kHz</span>
+        </div>
+        <div class="spec-box" title="Live amplitude/frequency bar histogram while recording (with falling peak caps)">
+          <canvas id="spectrogram" width="256" height="48"></canvas>
+        </div>
       </div>
+      <div id="fileResult" aria-live="polite"></div>
+      <details class="sub" id="listenOpts">
+        <summary>Input settings <span class="meta" id="listenSummary"></span></summary>
+        <div class="row">
+          <label>Microphone <select id="mic"><option value="">System default</option></select></label>
+          <label>Language
+            <select id="lang">
+              <option value="auto">Auto-detect</option>
+              <option value="it">Italiano</option><option value="en">English</option>
+              <option value="es">Español</option><option value="fr">Français</option>
+              <option value="de">Deutsch</option><option value="pt">Português</option>
+            </select>
+          </label>
+          <label>Voice threshold <span id="thrval">−36.5 dB</span>
+            <input id="thr" type="range" min="-54" max="-22" step="0.5" value="-36.5" aria-describedby="thrHint">
+          </label>
+          <label class="inline" title="Show the microphone level while not recording, only while this panel is open"><input type="checkbox" id="preview"> level preview</label>
+        </div>
+        <div class="hint" id="thrHint">The meter next to “● REC” shows the microphone level in dBFS, from −60 to 0 dB. The hatched zone is below the threshold (pause); past the dark mark is voice. With “level preview” the microphone stays open only while this panel is open and you are not recording, so you can tune the threshold by speaking. <span id="previewNote"></span></div>
+        <label class="context">Context / technical terms (optional)
+          <textarea id="prompt" rows="2" maxlength="800" placeholder="Names, acronyms and terms to spell correctly. E.g.: Project Alpha, Supabase, Chiara Rossi, sprint review."></textarea>
+        </label>
+        <div class="hint">Passed to Whisper as <code>initial_prompt</code>: it helps spell names and specific terms correctly. Also applies to imported files. Leave it empty if you don’t need it.</div>
+      </details>
     </section>
-  </div>
-
-  <details class="panel" id="obsPanel">
-    <summary><h2>Obsidian</h2><span id="obsDest"></span><span class="meta">· impostazioni della nota · <kbd>Ctrl</kbd> <kbd>S</kbd></span></summary>
-    <div class="obs-grid">
-      <label>Percorso Vault Obsidian
-        <input id="obsVault" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Users\nome\Documents\MioVault">
-      </label>
-      <label>Sottocartella (vuota = radice del vault)
-        <input id="obsSub" type="text" spellcheck="false" autocomplete="off" placeholder="Inbox/Voice Notes">
-      </label>
-      <label>Titolo nota (opzionale)
-        <input id="obsTitle" type="text" autocomplete="off" placeholder="Se vuoto: titolo della versione AudioPen o prime parole del testo">
-      </label>
-      <label>Tag (separati da virgole)
-        <input id="obsTags" type="text" list="obsTagList" spellcheck="false" autocomplete="off" placeholder="voice-note, inbox">
-        <datalist id="obsTagList"></datalist>
-      </label>
-    </div>
-    <div class="obs-actions">
-      <button id="obsSave" class="primary">Salva nel Vault</button>
-      <button id="obsDownload">Scarica .md Obsidian</button>
-      <span id="obsResult"></span>
-    </div>
-    <div class="hint">La nota contiene la versione AudioPen dello stile selezionato (se generata, altrimenti la trascrizione fedele) e, in un callout ripiegato, la trascrizione originale con i tempi. Se esiste già un file con lo stesso nome ne crea uno nuovo con suffisso -2, -3…</div>
-  </details>
-
-  <details class="panel" id="logPanel">
-    <summary><h2>Terminale / Log</h2><span class="log-badge" id="logBadge" hidden></span><span class="meta">log del server in tempo reale: modello, trascrizioni, riscritture, Obsidian, errori</span></summary>
-    <div class="log-toolbar">
-      <div class="log-filter" role="group" aria-label="Livello minimo mostrato">
-        <button type="button" data-level="ALL" aria-pressed="true">ALL</button>
-        <button type="button" data-level="INFO" aria-pressed="false">INFO</button>
-        <button type="button" data-level="WARN" aria-pressed="false">WARN</button>
-        <button type="button" data-level="ERROR" aria-pressed="false">ERROR</button>
+    <details class="panel" id="obsPanel">
+      <summary><h2>Obsidian</h2><span id="obsDest"></span><span class="meta">· note settings · <kbd>Ctrl</kbd> <kbd>S</kbd></span></summary>
+      <div class="obs-grid">
+        <label>Obsidian vault path
+          <input id="obsVault" type="text" spellcheck="false" autocomplete="off" placeholder="C:\Users\name\Documents\MyVault">
+        </label>
+        <label>Subfolder (empty = vault root)
+          <input id="obsSub" type="text" spellcheck="false" autocomplete="off" placeholder="Inbox/Voice Notes">
+        </label>
+        <label>Note title (optional)
+          <input id="obsTitle" type="text" autocomplete="off" placeholder="If empty: the rewrite’s title or the first words of the text">
+        </label>
+        <label>Tags (comma-separated)
+          <input id="obsTags" type="text" list="obsTagList" spellcheck="false" autocomplete="off" placeholder="voice-note, inbox">
+          <datalist id="obsTagList"></datalist>
+        </label>
       </div>
-      <span class="log-conn"><span class="dot" id="logDot"></span><span id="logConn">non connesso</span></span>
-      <button type="button" class="small" id="logCopy">Copia</button>
-      <button type="button" class="small" id="logClear" title="Pulisce solo questa vista: il server conserva le ultime 300 righe">Pulisci vista</button>
+      <div class="obs-actions">
+        <button id="obsSave" class="primary">Save to vault</button>
+        <button id="obsDownload">Download Obsidian .md</button>
+        <span id="obsResult"></span>
+      </div>
+      <div class="hint">The note contains the rewrite in the selected style (if generated, otherwise the verbatim transcript) and, in a collapsed callout, the original transcript with timestamps. If a file with the same name already exists, a new one is created with a -2, -3… suffix.</div>
+    </details>
+    <details class="panel" id="logPanel">
+      <summary><h2>Terminal / Log</h2><span class="log-badge" id="logBadge" hidden></span><span class="meta">live server log: model, transcriptions, rewrites, Obsidian, errors</span></summary>
+      <div class="log-toolbar">
+        <div class="log-filter" role="group" aria-label="Minimum level shown">
+          <button type="button" data-level="ALL" aria-pressed="true">ALL</button>
+          <button type="button" data-level="INFO" aria-pressed="false">INFO</button>
+          <button type="button" data-level="WARN" aria-pressed="false">WARN</button>
+          <button type="button" data-level="ERROR" aria-pressed="false">ERROR</button>
+        </div>
+        <span class="log-conn"><span class="dot" id="logDot"></span><span id="logConn">not connected</span></span>
+        <button type="button" class="small" id="logCopy">Copy</button>
+        <button type="button" class="small" id="logClear" title="Clears this view only: the server keeps the last 300 lines">Clear view</button>
+      </div>
+      <div class="log-wrap">
+        <div class="log" id="log" role="log" aria-label="Server log" tabindex="0"></div>
+        <button type="button" class="log-jump" id="logJump" hidden>↓ New lines</button>
+      </div>
+    </details>
     </div>
-    <div class="log-wrap">
-      <div class="log" id="log" role="log" aria-label="Log del server" tabindex="0"></div>
-      <button type="button" class="log-jump" id="logJump" hidden>↓ Nuove righe</button>
-    </div>
-  </details>
+  </div>
 </main>
+<div id="tapeFlow" aria-hidden="true"></div>
 <div id="toasts"></div>
 
 <script>
@@ -510,11 +700,12 @@ const store = {
   set(k, v) { try { localStorage.setItem("fw." + k, JSON.stringify(v)); } catch {} },
 };
 
-// Processore audio: media e sottocampionamento a 16 kHz, invio a blocchi da 100 ms.
+// Processore audio: media e sottocampionamento a 16 kHz, invio a blocchi da 50 ms (meno attesa prima che il server
+// veda la pausa che chiude il segmento; il server accetta blocchi fino a 2 s).
 const WORKLET_SRC = `
 class Capture extends AudioWorkletProcessor {
   constructor() { super(); this.ratio = sampleRate / ${TARGET_RATE}; this.t = 0; this.acc = 0; this.n = 0;
-                  this.buf = new Float32Array(${TARGET_RATE / 10}); this.len = 0; }
+                  this.buf = new Float32Array(${TARGET_RATE / 20}); this.len = 0; }
   process(inputs) {
     const x = inputs[0] && inputs[0][0];
     if (!x) return true;
@@ -535,7 +726,8 @@ class Capture extends AudioWorkletProcessor {
 }
 registerProcessor("capture", Capture);`;
 
-let ws = null, ctx = null, stream = null, node = null, recording = false, sessionOffset = 0, sessionNew = 0;
+let ws = null, wsGen = 0, flushTimer = null, unloading = false;
+let ctx = null, stream = null, srcNode = null, node = null, muteNode = null, analyser = null, recording = false, sessionOffset = 0, sessionNew = 0;
 let rewriteCtl = null;
 // Trascrizione grezza salvata: [{offset, text, meta}] — la base di ogni riscrittura.
 const lines = store.get("lines", []);
@@ -567,7 +759,7 @@ function toast(msg, kind = "error", opts = {}) {
     a.onclick = () => { dismissToast(t); opts.action.run(); };
     t.append(a);
   }
-  const x = document.createElement("button"); x.type = "button"; x.className = "x"; x.textContent = "×"; x.setAttribute("aria-label", "Chiudi avviso");
+  const x = document.createElement("button"); x.type = "button"; x.className = "x"; x.textContent = "×"; x.setAttribute("aria-label", "Dismiss notification");
   x.onclick = () => dismissToast(t);
   t.append(x);
   // Il timer si ferma finché il puntatore è sopra: si ha il tempo di leggere o premere «Annulla».
@@ -612,12 +804,12 @@ function renderState() {
   document.body.dataset.state = s;
   const busyLabels = [...ui.busy.values()];
   const [label, detail] = {
-    idle:       ["Connessione", "in attesa del server…"],
-    ready:      ["Pronto", "premi Spazio o «● REC» per registrare"],
-    listening:  ["REC", ui.seg ? "in ascolto · trascrizione del segmento…" : "in ascolto"],
-    processing: ["Elaborazione", ui.flushing ? ["trascrizione dell'ultimo segmento…", ...busyLabels].join(" · ") : busyLabels.join(" · ")],
-    error:      ["Errore", ui.error || ""],
-    offline:    ["Server spento", "server non raggiungibile: avvia «python app.py». Nuovo tentativo ogni 3 s…"],
+    idle:       ["Connecting", "waiting for the server…"],
+    ready:      ["Ready", "press Space or “● REC” to record"],
+    listening:  ["REC", ui.seg ? "listening · transcribing segment…" : "listening"],
+    processing: ["Processing", ui.flushing ? ["transcribing the last segment…", ...busyLabels].join(" · ") : busyLabels.join(" · ")],
+    error:      ["Error", ui.error || ""],
+    offline:    ["Server offline", "server not reachable: start “python app.py”. Retrying every 3 s…"],
   }[s];
   setText($("bandLabel"), label); setText($("bandDetail"), detail);
   $("band").classList.toggle("segbusy", s === "listening" && ui.seg);
@@ -625,15 +817,16 @@ function renderState() {
   tg.disabled = ui.server !== "online" || ui.starting || ui.flushing || ui.busy.has("model") || ui.busy.has("srvModel");
   if (recording) tg.disabled = false;
   // Tasto di trasporto: ● REC da fermo, ■ Ferma in registrazione.
-  const [tgIco, tgLbl] = recording ? ["■", "Ferma"] : ui.flushing ? ["", "Elaborazione…"] : ui.starting ? ["●", "Avvio…"] : ["●", "REC"];
+  const [tgIco, tgLbl] = recording ? ["■", "Stop"] : ui.flushing ? ["", "Processing…"] : ui.starting ? ["●", "Starting…"] : ["●", "REC"];
   setText(tg.querySelector(".tg-ico"), tgIco); setText(tg.querySelector(".tg-lbl"), tgLbl);
   tg.classList.toggle("flushing", ui.flushing);
   tg.setAttribute("aria-pressed", String(recording));
   // Importa file: stessa sorgente della registrazione, quindi in alternativa a essa.
   const imp = $("importFile");
   imp.disabled = ui.server !== "online" || recording || ui.starting || ui.flushing || ui.busy.has("file") || ui.busy.has("model") || ui.busy.has("srvModel");
-  setText(imp, ui.busy.has("file") ? "Trascrizione file…" : "Importa file…");
+  setText(imp, ui.busy.has("file") ? "Transcribing file…" : "Import file…");
   renderRecTime();
+  syncSpectrogram();
 }
 function renderRecTime() {
   setText($("bandTime"), recording ? fmt((performance.now() - ui.recStart) / 1000) : "00:00");
@@ -664,15 +857,15 @@ function download(name, text, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 async function copy(text, btn, confirmMsg) {
-  if (!text) { toast("Niente da copiare.", "info"); return; }
+  if (!text) { toast("Nothing to copy.", "info"); return; }
   try {
     await navigator.clipboard.writeText(text);
     if (!btn.dataset.label) btn.dataset.label = btn.textContent;
-    btn.textContent = "Copiato";
+    btn.textContent = "Copied";
     clearTimeout(btn._copyTimer); btn._copyTimer = setTimeout(() => (btn.textContent = btn.dataset.label), 1500);
     if (confirmMsg) toast(confirmMsg, "ok");
   }
-  catch (e) { toast("Copia non riuscita: " + e.message); }
+  catch (e) { toast("Copy failed: " + e.message); }
 }
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -691,20 +884,37 @@ function renderLine(l) {
   const p = document.createElement("div"); p.className = "txt"; p.textContent = l.text;
   const m = document.createElement("div"); m.className = "meta"; m.textContent = l.meta || "";
   body.append(p, m); row.append(tm, body); $("transcript").append(row);
+  return row;
 }
 function updateRawMeta() {
   const words = rawText().split(/\s+/).filter(Boolean).length;
-  $("rawMeta").textContent = lines.length ? `${lines.length} segmenti · ${words} parole` : "";
+  $("rawMeta").textContent = lines.length ? `${lines.length} segment${lines.length === 1 ? "" : "s"} · ${words} word${words === 1 ? "" : "s"}` : "";
 }
 function rawWithTimestamps() { return lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n"); }
 // extra: { lang, end } — lingua rilevata e fine del segmento in secondi, usati nei metadati della nota Obsidian.
 function addLine(text, offset, meta, extra = {}) {
   dropClearUndo();  // nuovo testo: «Annulla svuota» non avrebbe più un senso univoco
   const l = { offset, text, meta, ...extra }; lines.push(l); store.set("lines", lines);
-  renderLine(l); updateRawMeta(); refreshPen();
+  const row = renderLine(l); updateRawMeta(); refreshPen();
   $("transcript").scrollTop = $("transcript").scrollHeight;
+  tapeFlow(row, text);
 }
 function lastOffset() { return lines.length ? lines[lines.length - 1].offset + 1 : 0; }
+// Anteprima live: una sola riga provvisoria (non salvata in `lines`) con le prime parole del segmento in corso;
+// il segmento finale la sostituisce, un testo vuoto la toglie.
+let partialRow = null;
+function showPartial(text, offset) {
+  if (!text) { clearPartial(); return; }
+  if (!partialRow || !partialRow.isConnected) {
+    partialRow = renderLine({ offset, text, meta: "live preview · settles at the next pause" });
+    partialRow.classList.add("partial");
+  } else {
+    partialRow.querySelector("time").textContent = fmt(offset);
+    partialRow.querySelector(".txt").textContent = text;
+  }
+  $("transcript").scrollTop = $("transcript").scrollHeight;
+}
+function clearPartial() { if (partialRow) { partialRow.remove(); partialRow = null; } }
 
 // ---------------- versione AudioPen ----------------
 function renderMarkdown(md, el) {
@@ -733,7 +943,7 @@ function renderMarkdown(md, el) {
 // Stile selezionato: un solo valore, mostrato dal controllo segmentato nell'header della colonna.
 let styles = [];
 let curStyle = store.get("style", "pulizia");
-const STYLE_SHORT = { fedele: "Fedele", pulizia: "Pulizia", nota: "Nota", punti: "Punti" };
+const STYLE_SHORT = { fedele: "Verbatim", pulizia: "Clean", nota: "Note", punti: "Key points" };
 const styleInfo = (id = curStyle) => styles.find(s => s.id === id) || {};
 const styleName = (id = curStyle) => STYLE_SHORT[id] || styleInfo(id).label || id;
 function currentPen() {
@@ -745,14 +955,15 @@ function refreshPen() {
   $("penWarn").textContent = p && p.warning ? p.warning : "";
   if (p) {
     el.classList.remove("empty"); renderMarkdown(p.text, el);
-    $("penMeta").textContent = `${p.model} · ${p.seconds}s`;
+    // the server labels the LLM-free style "deterministico" (verify.py relies on it): show it in English
+    $("penMeta").textContent = `${/^deterministico/.test(p.model) ? "deterministic (no LLM)" : p.model} · ${p.seconds}s`;
   } else {
     el.classList.add("empty"); $("penMeta").textContent = "";
     const stale = pens[curStyle];
     el.textContent = !lines.length
-      ? "La versione ripulita apparirà qui. Registra qualcosa, poi scegli uno stile e premi «Riscrivi»: puoi rigenerarla in altri stili senza registrare di nuovo."
-      : stale ? "La trascrizione è cambiata: premi «Riscrivi» per aggiornare questa versione."
-              : "Premi «Riscrivi» per generare questa versione dalla trascrizione fedele.";
+      ? "The cleaned-up version will appear here. Record something, pick a style and press “Rewrite”: you can regenerate it in other styles without recording again."
+      : stale ? "The transcript has changed: press “Rewrite” to update this version."
+              : "Press “Rewrite” to generate this version from the verbatim transcript.";
   }
   const info = styleInfo();
   $("styleDesc").textContent = info.label ? `${info.label}: ${info.description || ""}` : "";
@@ -778,7 +989,7 @@ async function loadStyles() {
     if (!styles.some(s => s.id === curStyle)) curStyle = styles[0].id;
     renderStyleCtl(); refreshPen();
     $("llmModel").disabled = !styleUsesLlm() || !llmAvailable;
-  } catch (e) { fail("Impossibile caricare gli stili: " + e.message); }
+  } catch (e) { if (!booting) fail("Could not load styles: " + e.message); }
 }
 let llmOk = false, llmAvailable = false;
 async function checkLlm() {
@@ -789,18 +1000,18 @@ async function checkLlm() {
     const names = s.models.length ? [...s.models] : [s.model];
     if (!names.includes(s.model)) names.unshift(s.model);
     sel.innerHTML = "";
-    for (const n of names) { const o = document.createElement("option"); o.value = n; o.textContent = n + (n === s.model ? " (predefinito)" : ""); sel.append(o); }
+    for (const n of names) { const o = document.createElement("option"); o.value = n; o.textContent = n + (n === s.model ? " (default)" : ""); sel.append(o); }
     sel.value = names.includes(wanted) ? wanted : s.model;
     llmAvailable = s.available;
     sel.disabled = !s.available || !styleUsesLlm();
     const chosenOk = s.available && s.models.some(m => m === sel.value || m === sel.value + ":latest");
     llmOk = chosenOk;
     const state = llmOk ? "ok" : s.available ? "warn" : "error";
-    const full = llmOk ? `LLM locale pronto su ${s.base_url} (${sel.value})`
-      : s.available ? `Il modello '${sel.value}' non è installato. Scaricalo con: ollama pull ${sel.value}` : s.message;
-    setLlmStatus(state, full, llmOk ? "pronto" : s.available ? "modello mancante" : "non raggiungibile");
+    const full = llmOk ? `Local LLM ready at ${s.base_url} (${sel.value})`
+      : s.available ? `Model '${sel.value}' is not installed. Download it with: ollama pull ${sel.value}` : s.message;
+    setLlmStatus(state, full, llmOk ? "ready" : s.available ? "model missing" : "unreachable");
   } catch (e) {
-    llmOk = false; setLlmStatus("error", "Stato LLM non disponibile: " + e.message, "non disponibile");
+    llmOk = false; setLlmStatus("error", "LLM status unavailable: " + e.message, "unavailable");
   }
 }
 // Stato LLM: chip breve nell'header (testo completo nel tooltip) e messaggio completo nel menu ⋯.
@@ -815,19 +1026,19 @@ function setLlmStatus(state, full, short) {
 let rewriteTick = null;
 async function rewrite({ auto = false } = {}) {
   const text = rawText();
-  if (!text) { toast("Non c'è ancora una trascrizione da riscrivere.", "info"); return; }
+  if (!text) { toast("There is no transcript to rewrite yet.", "info"); return; }
   const style = curStyle, source = sourceKey(), label = styleInfo(style).label || style;
   if (rewriteCtl) rewriteCtl.abort();
   const ctl = rewriteCtl = new AbortController();
   const t0 = performance.now();
-  $("rewrite").disabled = true; $("rewrite").textContent = "Riscrittura…";
+  $("rewrite").disabled = true; $("rewrite").textContent = "Rewriting…";
   $("pen").classList.add("busy"); $("pen").setAttribute("aria-busy", "true");
-  $("penBusyLabel").textContent = `${auto ? "Riscrittura automatica" : "Riscrittura"} · ${styleName(style)}…`;
+  $("penBusyLabel").textContent = `${auto ? "Automatic rewrite" : "Rewriting"} · ${styleName(style)}…`;
   const tick = () => setText($("penElapsed"), Math.floor((performance.now() - t0) / 1000) + " s");
   tick(); clearInterval(rewriteTick); rewriteTick = setInterval(tick, 1000);
   $("penBusy").hidden = false;
-  if (auto) toast(`Riscrittura automatica avviata (stile ${label}). Puoi annullarla, o disattivarla dal menu ⋯.`, "info");
-  setBusy("rewrite", `${auto ? "riscrittura automatica" : "riscrittura"} AudioPen (${label})…`);
+  if (auto) toast(`Automatic rewrite started (style: ${label}). You can cancel it, or turn it off from the ⋯ menu.`, "info");
+  setBusy("rewrite", `${auto ? "automatic rewrite" : "rewriting"} (${label})…`);
   try {
     const r = await api("/api/rewrite", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -837,12 +1048,12 @@ async function rewrite({ auto = false } = {}) {
     store.set("pens", pens);
     if (curStyle === style) refreshPen();
   } catch (e) {
-    if (e.name !== "AbortError") { fail("Riscrittura non riuscita: " + e.message); checkLlm(); }
-    else if (ctl.userCancelled) toast("Riscrittura annullata: il browser non attende più la risposta, ma Ollama potrebbe completare comunque l'elaborazione già avviata.", "info");
+    if (e.name !== "AbortError") { fail("Rewrite failed: " + e.message); checkLlm(); }
+    else if (ctl.userCancelled) toast("Rewrite cancelled: the browser is no longer waiting for the reply, but Ollama may still finish the work it already started.", "info");
   } finally {
     if (rewriteCtl === ctl) {
       rewriteCtl = null; clearInterval(rewriteTick); rewriteTick = null; $("penBusy").hidden = true;
-      $("rewrite").disabled = false; $("rewrite").textContent = "Riscrivi";
+      $("rewrite").disabled = false; $("rewrite").textContent = "Rewrite";
       $("pen").classList.remove("busy"); $("pen").setAttribute("aria-busy", "false"); clearBusy("rewrite");
     }
   }
@@ -852,40 +1063,108 @@ function cancelRewrite() {
   rewriteCtl.userCancelled = true; rewriteCtl.abort();
 }
 
+// ---------------- schermata di avvio ----------------
+// Visibile finché /health non conferma che server e modello sono pronti; poi si chiude una sola volta.
+let booting = true, bootRetries = 0;
+function setBootText(status, detail) {
+  if (!booting) return;
+  setText($("bootStatus"), status);
+  setText($("bootDetail"), detail);
+}
+function finishBoot(h) {
+  if (!booting) return;
+  booting = false;
+  const el = $("bootScreen");
+  if (!el) return;
+  if (h && h.model) {
+    setText($("bootStatus"), "Ready");
+    setText($("bootDetail"), `${h.model} · ${h.device}/${h.compute_type}`);
+  }
+  el.setAttribute("aria-busy", "false");
+  el.classList.add("done");
+  const hide = () => { el.hidden = true; };
+  el.addEventListener("transitionend", hide, { once: true });
+  setTimeout(hide, 320);
+}
+
 // ---------------- server e modello ----------------
-// Controllo periodico del server: ogni 15 s se raggiungibile, ogni 3 s se spento o se sta caricando un modello.
+// Controllo periodico del server: ogni 1 s durante l'avvio iniziale, ogni 15 s se raggiungibile, ogni 3 s se spento o in cambio modello.
 // Server spento = stato persistente "offline" nella banda e un solo toast, non uno ogni tentativo.
-let healthTimer = null, serverInit = false, offlineNotified = false;
+let healthTimer = null, healthInFlight = false, healthQueued = false, serverInit = false, offlineNotified = false, obsInit = false;
 async function loadHealth() {
-  clearTimeout(healthTimer);
-  let h;
-  try { h = await api("/health"); }
-  catch (e) {
-    clearTimeout(healthTimer);
-    $("engine").textContent = "server non raggiungibile";
-    ui.server = "offline"; ui.busy.delete("srvModel");
-    if (!offlineNotified) { offlineNotified = true; toast("Server non raggiungibile: avvia «python app.py». Riprovo da solo ogni 3 s. (" + e.message + ")"); }
+  if (healthInFlight) { healthQueued = true; return; }
+  healthInFlight = true;
+  clearTimeout(healthTimer); healthTimer = null;
+  let nextDelay = null;
+  try {
+    let h;
+    try { h = await api("/health"); }
+    catch (e) {
+      $("engine").textContent = booting ? "starting server…" : "server unreachable";
+      ui.server = booting ? "idle" : "offline"; ui.busy.delete("srvModel");
+      if (booting) {
+        bootRetries++;
+        const host = location.host || "localhost:8000";
+        const detail = bootRetries >= 4
+          ? `Server not reachable on ${host} yet — make sure Pensieve is running (retrying…)`
+          : `Waiting for server on ${host}…`;
+        setBootText("Starting server…", detail);
+      } else if (!offlineNotified) {
+        offlineNotified = true;
+        toast("Server unreachable: start “python app.py”. Retrying automatically every 3 s. (" + e.message + ")");
+      }
+      renderState();
+      nextDelay = booting ? 1000 : 3000;
+      return;
+    }
+    const isLoading = h.status === "loading" || !!h.loading_model;
+    const wasOnline = ui.server === "online", wasOffline = ui.server === "offline";
+    if (isLoading) {
+      const mName = h.loading_model || h.model || "Whisper model";
+      $("engine").textContent = `loading ${mName}…`;
+      $("engine").title = `loading whisper ${mName}…`;
+    } else {
+      $("engine").textContent = `${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+      $("engine").title = `whisper ${h.model} · ${h.device}/${h.compute_type} · beam ${h.beam_size}`;
+    }
+    if (!serverInit) {
+      serverInit = true;
+      const savedLang = store.get("lang", h.default_language);
+      $("lang").value = [...$("lang").options].some(o => o.value === savedLang) ? savedLang : "auto";
+      setThrFromRms(store.get("thr", h.rms_threshold)); updateThresholdMark();
+      updateListenSummary();
+    }
+    ui.server = "online";
+    if (isLoading) {
+      const mName = h.loading_model || h.model || "Whisper model";
+      ui.busy.set("srvModel", `the server is loading model ${mName}…`);
+      if (booting) {
+        const detail = h.uptime_seconds > 12
+          ? "Preparing local Whisper model (first download may take a few minutes)"
+          : "Preparing local Whisper model…";
+        setBootText(`Loading ${mName}…`, detail);
+      }
+      renderState();
+      nextDelay = booting ? 1000 : 3000;
+      return;
+    }
+    ui.busy.delete("srvModel");
+    const wasBooting = booting;
+    if (wasBooting) finishBoot(h);
+    if (!wasOnline || wasBooting || (h.model && $("model").dataset.current !== h.model)) loadModels();
+    if (!styles.length) loadStyles();
+    if (!obsInit) loadObsidianConfig();
+    if (wasBooting && !llmOk) checkLlm();
+    if (wasOffline) { offlineNotified = false; toast("Server reachable again.", "ok"); checkLlm(); }
     renderState();
-    healthTimer = setTimeout(loadHealth, 3000);
-    return;
+    maybeAutoStart();
+    if (wasBooting) syncPreview();
+    nextDelay = 15000;
+  } finally {
+    healthInFlight = false;
+    if (healthQueued) { healthQueued = false; loadHealth(); }
+    else if (nextDelay != null) healthTimer = setTimeout(loadHealth, nextDelay);
   }
-  clearTimeout(healthTimer);
-  const wasOnline = ui.server === "online", wasOffline = ui.server === "offline";
-  $("engine").textContent = `${h.device}/${h.compute_type} · beam ${h.beam_size}`;
-  $("engine").title = `whisper ${h.model} · ${h.device}/${h.compute_type} · beam ${h.beam_size}`;
-  if (!serverInit) {
-    serverInit = true;
-    const savedLang = store.get("lang", h.default_language);
-    $("lang").value = [...$("lang").options].some(o => o.value === savedLang) ? savedLang : "auto";
-    setThrFromRms(store.get("thr", h.rms_threshold)); updateThresholdMark();
-    updateListenSummary();
-  }
-  ui.server = "online";
-  if (h.loading_model) ui.busy.set("srvModel", `il server sta caricando il modello ${h.model}…`); else ui.busy.delete("srvModel");
-  if (!wasOnline) loadModels();
-  if (wasOffline) { offlineNotified = false; toast("Server di nuovo raggiungibile.", "ok"); checkLlm(); }
-  renderState();
-  healthTimer = setTimeout(loadHealth, h.loading_model ? 3000 : 15000);
 }
 async function loadModels() {
   try {
@@ -893,18 +1172,18 @@ async function loadModels() {
     const sel = $("model"); sel.innerHTML = "";
     for (const name of m.available) { const o = document.createElement("option"); o.value = o.textContent = name; sel.append(o); }
     sel.value = m.current; sel.dataset.current = m.current; sel.disabled = false;
-  } catch (e) { fail("Impossibile leggere i modelli: " + e.message); }
+  } catch (e) { fail("Could not read the models: " + e.message); }
 }
 async function switchModel() {
   const sel = $("model"), name = sel.value;
-  if (recording) { toast("Ferma la registrazione prima di cambiare modello.", "info"); sel.value = sel.dataset.current; return; }
+  if (recording) { toast("Stop recording before switching models.", "info"); sel.value = sel.dataset.current; return; }
   sel.disabled = true;
-  setBusy("model", `caricamento del modello ${name} (il primo download può richiedere alcuni minuti)…`);
-  $("engine").textContent = `caricamento ${name}…`;
+  setBusy("model", `loading model ${name} (the first download can take a few minutes)…`);
+  $("engine").textContent = `loading ${name}…`;
   try {
     const r = await api("/api/model", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: name }) });
     sel.dataset.current = r.current;
-  } catch (e) { fail("Cambio modello non riuscito: " + e.message); sel.value = sel.dataset.current; }
+  } catch (e) { fail("Model switch failed: " + e.message); sel.value = sel.dataset.current; }
   finally { sel.disabled = false; clearBusy("model"); loadHealth(); }
 }
 
@@ -920,40 +1199,572 @@ function updateThresholdMark() {
 let meterDb = null;
 function setLevel(rms) {
   const lv = $("level");
-  if (rms == null) { meterDb = null; lv.style.width = "0"; lv.classList.remove("voice"); renderMeterRead(); return; }
+  if (rms == null) { meterDb = null; lv.style.width = "0"; lv.classList.remove("voice"); renderMeterRead(); setReelSpeed(null); return; }
   meterDb = rmsToDb(rms);
   lv.style.width = dbPct(meterDb) + "%";
   lv.classList.toggle("voice", rms >= thrRms());
   renderMeterRead();
   setReelSpeed(meterDb);
 }
-// Velocità delle bobine: livello smussato con isteresi → due sole marce. La marcia alta mette in moto
-// la rotazione annidata .reel-boost (solo play-state, mai la durata): nessun salto di fase.
+// ---------------- bobine ASCII nella sidebar ----------------
+// Velocità: livello smussato. Silenzio (sotto soglia voce) → calma; voce → normale; voce forte (boost con
+// isteresi) → vivace. La velocità reale insegue il bersaglio con un'inerzia, quindi non ci sono scatti.
 const REEL_BOOST_ON = -32, REEL_BOOST_OFF = -40;
+const REEL_RPS = { calm: 0.2, voice: 0.42, boost: 0.75 };   // giri al secondo
 let reelDb = null, reelBoost = false;
+// Ritmo del parlato live: intervallo smussato fra segmenti finali e indice «brisk» 0..1 (1 = segmenti ravvicinati,
+// es. large-v3-turbo quasi in tempo reale). Lo usano le frasi sul nastro e, con una lieve spinta, le bobine.
+// lane = ultima frase entrata nella corsia (istante di partenza, velocità di discesa px/ms, tratto in px).
+const tapePace = { lastAt: 0, gap: null, brisk: 0, lane: null };
+const TAPE_GAP_BRISK = 1200, TAPE_GAP_CALM = 4000, TAPE_BRISK_DECAY_MS = 3000;
+function tapeBriskNow(now = performance.now()) {
+  return tapePace.lastAt ? tapePace.brisk * Math.exp(-Math.max(0, now - tapePace.lastAt) / TAPE_BRISK_DECAY_MS) : 0;
+}
 function setReelSpeed(db) {
-  const svg = $("bandReels");
-  if (!svg) return;
   if (db == null || !isFinite(db)) reelDb = null;
   else reelDb = reelDb == null ? db : reelDb + 0.25 * (db - reelDb);
   const boost = reelDb != null && (reelBoost ? reelDb > REEL_BOOST_OFF : reelDb > REEL_BOOST_ON);
   if (boost === reelBoost) return;
   reelBoost = boost;
-  svg.classList.toggle("boost", boost);
+  renderReelCap();
+}
+function reelTargetRps() {
+  if (reelBoost) return REEL_RPS.boost;
+  const base = reelDb != null && reelDb > parseFloat($("thr").value) ? REEL_RPS.voice : REEL_RPS.calm;
+  // parlato fitto: le bobine accelerano un po' verso «boost» e si calmano da sole quando il ritmo cala
+  // (l'inerzia di reelTick, ~0,35 s, rende il passaggio morbido)
+  return base + (REEL_RPS.boost - base) * 0.5 * tapeBriskNow();
+}
+// Sidebar a 31 colonne fisse (Cascadia Mono, line-height 1.15 → bobine quasi tonde):
+//   colonne 0…26 corpo della bobina · 27–28 braccio e rulli guida · 29 nastro · 30 marcatori di direzione.
+// Il nastro corre a destra: esce dal fianco destro della bobina superiore (riga del mozzo) sul rullo guida ○,
+// scende in una linea verticale continua e rientra nella bobina inferiore. A SINISTRA del tratto libero resta una
+// corsia vuota larga 29 colonne: lì scorrono le parole trascritte prima di confluire nella trascrizione fedele.
+const REEL_COLS = 31;
+const REEL_ART = [
+  "        ╭─────────╮        ",
+  "     ╭──╯         ╰──╮     ",
+  "   ╭─╯               ╰─╮   ",
+  "  ╭╯                   ╰╮  ",
+  " ╭╯                     ╰╮ ",
+  "╭╯                       ╰╮",
+  "│                         │",
+  "│                         ├",
+  "│                         │",
+  "╰╮                       ╭╯",
+  " ╰╮                     ╭╯ ",
+  "  ╰╮                   ╭╯  ",
+  "   ╰─╮               ╭─╯   ",
+  "     ╰──╮         ╭──╯     ",
+  "        ╰─────────╯        ",
+];
+const REEL_CX = 13, REEL_CY = 7, REEL_ASPECT = 0.52;     // larghezza carattere / altezza riga
+const REEL_SPOKES = 3, REEL_STEPS = 12;                  // 12 frame per ogni terzo di giro (simmetria a 3 raggi)
+const REEL_LEFT = 29;                                    // colonne 0…28 a sinistra del nastro
+const REEL_BLANK = " ".repeat(REEL_LEFT);
+// Celle interne al cerchio, con raggio e angolo precalcolati (in unità di riga).
+const reelCells = [];
+REEL_ART.forEach((line, row) => {
+  const first = line.search(/\S/), last = line.length - 1 - [...line].reverse().join("").search(/\S/);
+  for (let col = first + 1; col < last; col++) {
+    if (line[col] !== " ") continue;
+    const dx = (col - REEL_CX) * REEL_ASPECT, dy = row - REEL_CY;
+    reelCells.push({ row, col, r: Math.hypot(dx, dy), th: Math.atan2(dy, dx) });
+  }
+});
+const reelBodyCache = new Map();
+// Corpo della bobina per un passo di rotazione. Dal centro: perno ●, flangia ( ), corona del mozzo · con 3 perni •
+// allineati ai raggi, anello del mozzo ∙, 3 raggi in box-drawing, bordo interno del pacco ·, pacco di nastro a
+// gradazioni (▒ vicino al mozzo, ░ al centro, · sul bordo esterno) con 3 riflessi che girano insieme ai raggi.
+// packIn = raggio interno del pacco: la bobina che svolge (sopra) è piena, quella che avvolge (sotto) ne ha meno.
+// Stessa simmetria a 3 raggi → stessa cache.
+const REEL_THIRD = 2 * Math.PI / REEL_SPOKES;
+const REEL_PACK_TOP = 3.5, REEL_PACK_BOTTOM = 4.7;
+function reelBody(step, packIn) {
+  const ck = step + "|" + packIn;
+  if (reelBodyCache.has(ck)) return reelBodyCache.get(ck);
+  const grid = REEL_ART.map(l => [...l]);
+  const base = step / REEL_STEPS * REEL_THIRD;
+  const darker = { "·": "░", "░": "▒", "▒": "▓" };
+  for (const c of reelCells) {
+    let ch = " ";
+    const spoke = (width) => {
+      for (let k = 0; k < REEL_SPOKES; k++) {
+        const a = base + k * REEL_THIRD;
+        const d = Math.atan2(Math.sin(c.th - a), Math.cos(c.th - a));
+        if (Math.abs(d) * c.r < width && Math.abs(d) < Math.PI / 2) return a;
+      }
+      return null;
+    };
+    if (c.r < 0.45) ch = "●";
+    else if (c.r < 0.95) ch = c.col < REEL_CX ? "(" : ")";         // flangia del mozzo
+    else if (c.r < 1.6) ch = spoke(0.55) != null ? "•" : "·";      // corona del mozzo con i perni di trascinamento
+    else if (c.r < packIn - 0.25) {
+      const a = spoke(0.45);
+      if (a != null) {
+        const deg = ((a * 180 / Math.PI) % 180 + 180) % 180;       // direzione del raggio, y verso il basso
+        ch = deg < 22.5 || deg >= 157.5 ? "─" : deg < 67.5 ? "╲" : deg < 112.5 ? "│" : "╱";
+      } else if (c.r < 2.05) ch = "∙";                              // anello esterno del mozzo
+    } else if (c.r < packIn) ch = "·";                              // bordo interno del pacco
+    else {
+      ch = c.r < packIn + 0.8 ? "▒" : c.r < 5.7 ? "░" : "·";
+      const rel = (((c.th - base - REEL_THIRD / 2) % REEL_THIRD) + REEL_THIRD) % REEL_THIRD;
+      if (Math.min(rel, REEL_THIRD - rel) * c.r < 0.5) ch = darker[ch];    // riflessi a metà fra due raggi
+    }
+    grid[c.row][c.col] = ch;
+  }
+  const rows = grid.map(r => r.join(""));
+  reelBodyCache.set(ck, rows);
+  return rows;
+}
+// Fasi: stop → pre (spunto del nastro, avvio progressivo) → run → post (rallentamento fino al fermo sul frame
+// corrente) → stop.
+const REEL_PRE_MS = 700, REEL_POST_MS = 900, REEL_ENGAGE = 0.3, REEL_KICK = 1.5;
+const reel = { angle: 0, tape: 0, rps: 0, raf: 0, last: 0, rows: 5, key: "",
+               phase: "stop", t0: 0, from: 0, kick: 0, engaged: false };
+const reelMotionMq = matchMedia("(prefers-reduced-motion: reduce)");
+const reelHiddenMq = matchMedia("(max-width: 600px)");
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+const smoothstep = (x) => x * x * (3 - 2 * x);
+// Il nastro scende dalla bobina superiore (svolge, gira in senso orario) a quella inferiore (avvolge, idem);
+// g = riga globale del nastro. Giunte ╪ ogni 4 righe, freccia ▾ ogni 8 nella colonna dei marcatori.
+const tapeChar = (g, ts) => ((g - ts) % 4 + 4) % 4 === 0 ? "╪" : "│";
+const tapeMark = (g, ts) => ((g - ts) % 8 + 8) % 8 === 2 ? "▾" : " ";
+const tapeRun = (g, ts) => tapeChar(g, ts) + tapeMark(g, ts);
+function drawReels() {
+  const step = Math.floor(reel.angle / REEL_THIRD * REEL_STEPS) % REEL_STEPS;
+  const ts = Math.floor(reel.tape) % 8, n = reel.rows;
+  const key = step + "," + ts + "," + n;
+  if (key === reel.key) return;                            // solo testo nuovo quando il frame cambia davvero
+  reel.key = key;
+  const top = reelBody(step, REEL_PACK_TOP), bottom = reelBody((step + REEL_STEPS / 2) % REEL_STEPS, REEL_PACK_BOTTOM);
+  // bobina superiore: il nastro esce dal fianco destro (├) sul rullo guida ○ e scende
+  $("reelTop").textContent = top.map((r, i) =>
+    r + (i < REEL_CY ? "    " : i === REEL_CY ? "──○ " : "  " + tapeRun(i - REEL_CY - 1, ts))).join("\n");
+  // tratto libero: linea verticale continua fra le due bobine, corsia vuota a sinistra (29 + 2 = 31 colonne)
+  const g1 = REEL_ART.length - 1 - REEL_CY, tape = [];
+  for (let i = 0; i < n; i++) tape.push(REEL_BLANK + tapeRun(g1 + i, ts));
+  $("reelTape").textContent = tape.join("\n");
+  // bobina inferiore: il nastro arriva dall'alto sul rullo guida e rientra dal fianco destro
+  const g0 = g1 + n;
+  $("reelBottom").textContent = bottom.map((r, i) =>
+    r + (i < REEL_CY ? "  " + tapeRun(g0 + i, ts) : i === REEL_CY ? "──○ " : "    ")).join("\n");
+}
+function renderReelCap() {
+  const p = reel.phase, s = p === "pre" ? "● starting" : p === "post" ? "■ stopping"
+    : p === "run" ? (reelBoost ? "▶▶ play" : "▶ play")
+    : document.body.dataset.state === "listening" ? "play" : "idle";
+  setText($("reelCap"), s);
+}
+function reelPhase(p) {
+  reel.phase = p; reel.t0 = performance.now(); reel.from = reel.rps; reel.kick = 0;
+  if (!reel.raf) { reel.last = reel.t0; reel.raf = requestAnimationFrame(reelTick); }
+}
+function reelTick(now) {
+  reel.raf = 0;
+  const dt = Math.min(0.1, (now - reel.last) / 1000); reel.last = now;
+  const p = clamp01((now - reel.t0) / (reel.phase === "pre" ? REEL_PRE_MS : REEL_POST_MS));
+  const was = reel.phase;
+  if (was === "pre") {
+    // il nastro si aggancia e dà uno spunto di ~1.5 righe, poi le bobine prendono velocità
+    reel.engaged = reel.engaged || p >= REEL_ENGAGE;
+    const k = smoothstep(clamp01((p - REEL_ENGAGE) / 0.2));
+    reel.tape += (k - reel.kick) * REEL_KICK; reel.kick = k;
+    const ramp = smoothstep(clamp01((p - REEL_ENGAGE) / (1 - REEL_ENGAGE)));
+    reel.rps = reel.from + (reelTargetRps() - reel.from) * ramp;
+    if (p >= 1) reel.phase = "run";
+  } else if (was === "run") {
+    reel.rps += (reelTargetRps() - reel.rps) * (1 - Math.exp(-dt / 0.35));
+  } else if (was === "post") {
+    // decelerazione ease-out: la posizione si posa sul frame corrente, nessun ritorno a zero
+    reel.rps = reel.from * (1 - p) * (1 - p);
+    if (p >= 0.8) reel.engaged = false;
+    if (p >= 1) { reel.rps = 0; reel.phase = "stop"; }
+  }
+  reel.angle = (reel.angle + reel.rps * 2 * Math.PI * dt) % (2 * Math.PI);
+  reel.tape = (reel.tape + reel.rps * 6 * dt) % 4000;      // ~6 righe di nastro per giro
+  if (reel.phase !== was) renderReelCap();
+  drawReels();
+  if (reel.phase !== "stop") reel.raf = requestAnimationFrame(reelTick);
+}
+// Gira solo in ascolto, con movimento consentito e sidebar visibile; altrimenti resta sul frame corrente.
+// Con prefers-reduced-motion (o sidebar nascosta) nessuna transizione: fermo immediato sul frame corrente.
+function reelSync() {
+  const listening = document.body.dataset.state === "listening";
+  if (reelMotionMq.matches || reelHiddenMq.matches) {
+    if (reel.raf) { cancelAnimationFrame(reel.raf); reel.raf = 0; }
+    reel.phase = "stop"; reel.rps = 0; reel.engaged = listening;
+  } else if (listening && (reel.phase === "stop" || reel.phase === "post")) reelPhase("pre");
+  else if (!listening && (reel.phase === "pre" || reel.phase === "run")) reelPhase("post");
+  renderReelCap();
+  drawReels();
+}
+// Righe del nastro: ricalcolate solo al ridimensionamento della sidebar, mai durante l'animazione.
+new ResizeObserver(() => {
+  const el = $("reelTape"), lh = parseFloat(getComputedStyle(el).fontSize) * 1.15;
+  const n = Math.max(1, Math.floor(el.clientHeight / lh));
+  if (n !== reel.rows) { reel.rows = n; reel.key = ""; drawReels(); }
+}).observe($("reelTape"));
+new MutationObserver(reelSync).observe(document.body, { attributes: true, attributeFilter: ["data-state"] });
+reelMotionMq.addEventListener("change", reelSync);
+reelHiddenMq.addEventListener("change", reelSync);
+reelSync();
+// ---------------- frasi sul nastro ----------------
+// Ogni segmento nuovo viene diviso in brevi frasi compiute (tagli naturali sulla punteggiatura, altrimenti gruppi
+// di poche parole che stanno nella corsia) e ogni frase parte dalla bobina SUPERIORE (la riga in cui il nastro
+// lascia la bobina) come un cartellino, scende nella corsia a SINISTRA del nastro,
+// a velocità costante come se viaggiasse col nastro, e poi piega a destra fino al punto esatto in cui la frase sta
+// nella trascrizione fedele (misurato con un Range sul testo). Viaggio calmo e leggibile: 4,5 s a nastro lento, fino a 3,0 s
+// con nastro veloce, modulato con dolcezza dal livello audio e smussato fra un segmento e l'altro (niente salti);
+// col parlato fitto (segmenti ogni ~1 s, es. large-v3-turbo) il viaggio scende fino a 2,2 s e la fila si stringe,
+// poi dopo le pause torna piano verso il passo calmo. I cartellini si susseguono distanziati di circa una riga e
+// mezza (~1,2 col parlato fitto; sfasamento totale ≤ 45%…32% della durata) e i segmenti in arrivo si mettono in
+// coda nella stessa corsia senza accavallarsi né sorpassarsi.
+// Il testo vero è già nel DOM, leggibile e selezionabile dal primo istante: i cartellini sono solo un eco
+// decorativo che si posa sopra le frasi. Niente animazione con movimento ridotto, sidebar nascosta, scheda in
+// background o nastro fuori vista: il testo compare subito.
+const TAPE_CHUNKS = 6, TAPE_MAX_LIVE = 24, TAPE_SPREAD = 0.45;  // frasi per segmento, frasi in volo, sfasamento max
+const TAPE_CHUNK_WORDS = 5, TAPE_CHUNK_CHARS = 28;              // una frase deve stare nella corsia (29 colonne)
+const TAPE_DUR_SLOW = 4500, TAPE_DUR_FAST = 3000, TAPE_DUR_BRISK = 2200;  // brisk: parlato fitto, segmenti ravvicinati
+const TAPE_SPREAD_BRISK = 0.32;                                 // fila più compatta quando il parlato è fitto
+const TAPE_GAP_LINES = 1.5, TAPE_GAP_LINES_BRISK = 1.2, TAPE_GAP_MIN_PX = 19;  // distanza fra cartellini (≥ altezza)
+const TAPE_MAX_WAIT = 1600;                                     // attesa massima per entrare nella corsia
+let tapeLive = 0, tapeDur = null;
+// Ritmo: aggiornato a ogni segmento finale, anche quando l'animazione non parte, così resta fedele al parlato.
+function tapeNoteArrival(now) {
+  const p = tapePace;
+  if (p.lastAt) {
+    const gap = Math.min(now - p.lastAt, TAPE_GAP_CALM * 2);
+    // reattivo quando si accelera, più paziente quando rallenta (una pausa sola non azzera il ritmo)
+    p.gap = p.gap == null ? gap : p.gap + (gap < p.gap ? 0.6 : 0.35) * (gap - p.gap);
+  }
+  p.brisk = p.gap == null ? 0 : clamp01((TAPE_GAP_CALM - p.gap) / (TAPE_GAP_CALM - TAPE_GAP_BRISK));
+  p.lastAt = now;
+}
+// Frasi come intervalli [start, end) sul testo originale, così il Range le ritrova esattamente nella trascrizione.
+function tapeChunks(text) {
+  const out = [];
+  let cur = null;
+  for (const m of text.matchAll(/\S+/g)) {
+    const w = m[0], end = m.index + w.length;
+    if (cur && (cur.words >= TAPE_CHUNK_WORDS || end - cur.start > TAPE_CHUNK_CHARS)) { out.push(cur); cur = null; }
+    if (!cur) cur = { start: m.index, end, words: 0 };
+    cur.end = end; cur.words++;
+    if (/[,;:.!?…—–)\]»"”]$/.test(w) || /^[—–-]$/.test(w)) { out.push(cur); cur = null; }   // fine di frase o inciso
+  }
+  if (cur) out.push(cur);
+  // una parola orfana in coda si riunisce alla frase precedente, se ci sta
+  const last = out[out.length - 1], prev = out[out.length - 2];
+  if (prev && last.words === 1 && last.end - prev.start <= TAPE_CHUNK_CHARS + 6) { prev.end = last.end; prev.words++; out.pop(); }
+  return out;
+}
+// Impulso arancione della bobina superiore: acceso mentre le frasi si staccano dal mozzo. Una sola chiamata per
+// segmento copre tutta la fila (spanMs = ultimo ritardo); segmenti ravvicinati spostano solo la scadenza in avanti.
+// Al più un timer vivo e una modifica di classe per accensione/spegnimento: nessun lampeggio, nessun thrashing.
+const REEL_GLOW_HOLD_MS = 220;
+const reelGlowState = { on: false, until: 0, timer: 0 };
+function reelGlowCheck() {
+  const s = reelGlowState, left = s.until - performance.now();
+  if (left > 16) { s.timer = setTimeout(reelGlowCheck, left); return; }
+  s.timer = 0; s.on = false;
+  $("reelTop").classList.remove("reel-glow");
+}
+function reelGlow(spanMs = 0) {
+  if (reelMotionMq.matches) return;
+  const s = reelGlowState, until = performance.now() + spanMs + REEL_GLOW_HOLD_MS;
+  if (until > s.until) s.until = until;
+  if (!s.on) { s.on = true; $("reelTop").classList.add("reel-glow"); }
+  if (!s.timer) s.timer = setTimeout(reelGlowCheck, s.until - performance.now());
+}
+function tapeFlow(row, text) {
+  const now = performance.now();
+  tapeNoteArrival(now);
+  if (!row || reelMotionMq.matches || reelHiddenMq.matches || document.hidden || !row.isConnected) return;
+  const tape = $("reelTape"), tr = tape.getBoundingClientRect(), view = $("transcript").getBoundingClientRect();
+  if (!tr.width || !tr.height || tr.bottom < 0 || tr.top > innerHeight || !view.height) return;
+  const node = row.querySelector(".txt").firstChild;
+  if (!node) return;
+  const chunks = tapeChunks(text).slice(0, Math.max(0, Math.min(TAPE_CHUNKS, TAPE_MAX_LIVE - tapeLive)));
+  if (!chunks.length) return;
+  // geometria: REEL_COLS colonne fisse, il nastro nella colonna REEL_LEFT; la corsia parte dalla bobina superiore,
+  // alla riga in cui il nastro si stacca dal mozzo (REEL_CY), e scende fino in fondo al tratto di nastro
+  const lh = parseFloat(getComputedStyle(tape).fontSize) * 1.15, ch = tr.width / REEL_COLS;
+  const topR = $("reelTop").getBoundingClientRect();
+  const laneRight = tr.left + REEL_LEFT * ch - 3;            // bordo destro dei cartellini, appena prima del nastro
+  const yStart = (topR.height ? topR.top : tr.top) + (topR.height ? REEL_CY + 1 : 0) * lh;
+  // più veloce il nastro, più breve il viaggio; il livello audio (già smussato) aggiunge solo una lieve spinta
+  const tapeK = clamp01(reel.rps / REEL_RPS.boost);
+  const levelK = reelDb == null ? 0 : clamp01((reelDb + 60) / 40);
+  const speed = clamp01(0.8 * tapeK + 0.2 * levelK);
+  // ritmo: segmenti ravvicinati (o una coda ancora in corsia) accorciano il viaggio fino a TAPE_DUR_BRISK
+  const lane = tapePace.lane;
+  const backlog = lane ? clamp01((lane.t + TAPE_GAP_MIN_PX / lane.v - now) / 1200) : 0;
+  const brisk = Math.max(tapePace.brisk, backlog);
+  const target = TAPE_DUR_SLOW - (TAPE_DUR_SLOW - TAPE_DUR_FAST) * speed - (TAPE_DUR_FAST - TAPE_DUR_BRISK) * brisk;
+  // la durata scivola verso il nuovo valore senza scatti: accorcia in fretta (fino a 550 ms) quando il parlato
+  // si fa fitto, si distende piano (300 ms) dopo le pause; con la corsia vuota nessuno vede il salto (fino a 800 ms)
+  const step = target < (tapeDur ?? target) ? 550 : tapeLive ? 300 : 800;
+  tapeDur = tapeDur == null ? target : tapeDur + Math.max(-step, Math.min(step, (target - tapeDur) * (tapeLive ? 0.5 : 0.8)));
+  const dur = Math.round(tapeDur);
+  // un cartellino ogni ~1,5 righe di discesa (~1,2 col parlato fitto, mai meno dell'altezza di un cartellino),
+  // senza che la fila superi il TAPE_SPREAD della durata
+  const descentPx = Math.max(lh, tr.bottom - lh - 2 - yStart), pxPerMs = descentPx / (0.56 * dur);
+  const gapPx = Math.max(TAPE_GAP_MIN_PX, lh * (TAPE_GAP_LINES - (TAPE_GAP_LINES - TAPE_GAP_LINES_BRISK) * brisk));
+  const spread = TAPE_SPREAD - (TAPE_SPREAD - TAPE_SPREAD_BRISK) * brisk;
+  const stagger = chunks.length > 1
+    ? Math.max(TAPE_GAP_MIN_PX / pxPerMs, Math.min(gapPx / pxPerMs, spread * dur / (chunks.length - 1))) : 0;
+  // corsia condivisa fra segmenti: la prima frase parte solo quando l'ultima del segmento precedente è lontana
+  // almeno gapPx, anche alla fine della discesa se la nuova scende più veloce (nessun sorpasso, nessun accavallamento)
+  let wait = 0;
+  if (lane) {
+    const catchUp = pxPerMs > lane.v ? lane.d / lane.v - lane.d / pxPerMs : 0;
+    wait = Math.max(0, lane.t + gapPx / lane.v + catchUp - now);
+    if (wait > TAPE_MAX_WAIT) return;   // corsia troppo piena: il testo è già nella trascrizione, nessun eco
+  }
+  const clampY = (y) => Math.max(view.top + 4, Math.min(view.bottom - 18, y));
+  const layer = $("tapeFlow"), range = document.createRange();
+  row.classList.add("tape-in");
+  let left = chunks.length;
+  const landed = () => { if (--left <= 0) row.classList.remove("tape-in"); };
+  const len = node.length;
+  // un'unica accensione per tutta la fila di cartellini (con la coda in attesa si allunga solo la scadenza)
+  reelGlow(wait + (chunks.length - 1) * stagger);
+  tapePace.lane = { t: now + wait + (chunks.length - 1) * stagger, v: pxPerMs, d: descentPx };
+  chunks.forEach((c, i) => {
+    const delay = Math.round(wait + i * stagger);
+    range.setStart(node, Math.min(c.start, len)); range.setEnd(node, Math.min(c.end, len));
+    const r = range.getClientRects()[0] || range.getBoundingClientRect();   // frase a capo: si posa sul primo pezzo
+    const el = document.createElement("span"); el.className = "tape-word";
+    el.textContent = text.slice(c.start, c.end).replace(/\s+/g, " ");
+    layer.append(el); tapeLive++;
+    const w = el.offsetWidth, h = el.offsetHeight, x0 = Math.max(tr.left, laneRight - w);
+    const yEnd = Math.max(yStart + lh, tr.bottom - h - 2);
+    const tx = r.left - 4, ty = clampY(r.top + (r.height - h) / 2);
+    const at = (x, y) => `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    const a = el.animate([
+      { transform: at(x0, yStart), opacity: 0, offset: 0 },
+      { transform: at(x0, yStart + lh * 0.3), opacity: 1, offset: 0.06, easing: "linear" },   // discesa a velocità di nastro
+      { transform: at(x0, yEnd), opacity: 1, offset: 0.62, easing: "cubic-bezier(.4, 0, .2, 1)" },
+      { transform: at(tx, ty), opacity: 1, offset: 0.94 },
+      { transform: at(tx, ty), opacity: 0, offset: 1 },
+    ], { duration: dur, delay, fill: "backwards" });
+    let done = false;
+    const end = () => { if (done) return; done = true; el.remove(); tapeLive--; landed(); };
+    a.onfinish = end; a.oncancel = end;
+    setTimeout(end, dur + delay + 150);   // rete di sicurezza: la riga si accende comunque
+  });
+  range.detach?.();
 }
 function renderMeterRead() {
-  const thr = "soglia " + fmtDb(parseFloat($("thr").value));
+  const thr = "threshold " + fmtDb(parseFloat($("thr").value));
   const el = $("meterRead");
   if (meterDb == null) { if (el.textContent !== thr) el.textContent = thr; return; }
   el.innerHTML = "<b>" + fmtDb(meterDb) + "</b> · " + thr;
 }
+
+// ---------------- istogramma audio live (stile Windows Media Player) ----------------
+// 32 barre verticali ampiezza/frequenza con picchi a caduta su canvas 256×48: legge i bin di frequenza
+// dall'AnalyserNode passivo (fftSize 512) solo durante la registrazione attiva. Rispetta
+// prefers-reduced-motion e schede nascoste, e si azzera alla linea di base allo stop o alla disconnessione.
+// Zero allocazioni per frame: riusa Uint8Array, Float32Array e gradiente verticale precalcolato.
+const SPEC_FFT = 512, SPEC_BARS = 32, SPEC_FRAME_MS = 28, SPEC_MAX_HZ = 8000;
+const SPEC_PEAK_HOLD = 0.24, SPEC_PEAK_GRAV = 2.8, SPEC_BAR_FALL = 2.5;
+const specColorMq = matchMedia("(prefers-color-scheme: dark)");
+const spec = {
+  canvas: null, ctx: null, buf: null, bandStart: null, bandEnd: null,
+  bars: new Float32Array(SPEC_BARS), peaks: new Float32Array(SPEC_BARS),
+  peakHold: new Float32Array(SPEC_BARS), peakVel: new Float32Array(SPEC_BARS),
+  barGrad: null, bgHex: "#1c1b18", gridHex: "rgba(154,148,135,.14)",
+  stubHex: "rgba(154,148,135,.28)", peakHex: "#fff2cc",
+  raf: 0, last: 0, sampleRate: 0, scale: 1,
+};
+// Buffer del canvas a pixel di dispositivo: barre nitide e spaziatura uniforme a qualsiasi larghezza/DPR.
+function fitSpecCanvas() {
+  const c = spec.canvas;
+  if (!c) return false;
+  const box = c.parentElement;
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  const cw = box ? box.clientWidth : 0, ch = box ? box.clientHeight : 0;
+  if (!cw || !ch) return false;
+  const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
+  spec.scale = dpr;
+  if (c.width === w && c.height === h) return false;
+  c.width = w; c.height = h;  // azzera lo stato del contesto
+  spec.ctx.imageSmoothingEnabled = false;
+  buildSpecTheme();
+  return true;
+}
+function buildSpecTheme() {
+  const dark = specColorMq.matches;
+  spec.bgHex = dark ? "#0f0e0c" : "#1c1b18";
+  spec.gridHex = dark ? "rgba(143,138,126,.14)" : "rgba(154,148,135,.15)";
+  spec.stubHex = dark ? "rgba(143,138,126,.28)" : "rgba(154,148,135,.32)";
+  spec.peakHex = dark ? "#fff3cf" : "#fff1c7";
+  if (spec.ctx && spec.canvas) {
+    const h = spec.canvas.height;
+    const grad = spec.ctx.createLinearGradient(0, h - 2, 0, 2);
+    grad.addColorStop(0.00, dark ? "#c94b16" : "#c7430d");
+    grad.addColorStop(0.55, "#ff7a3d");
+    grad.addColorStop(1.00, "#f2c94c");
+    spec.barGrad = grad;
+  }
+}
+function ensureSpecCanvas() {
+  if (spec.ctx) return true;
+  const c = $("spectrogram");
+  if (!c) return false;
+  const g = c.getContext("2d", { alpha: false });
+  if (!g) return false;
+  g.imageSmoothingEnabled = false;
+  spec.canvas = c; spec.ctx = g;
+  fitSpecCanvas();
+  buildSpecTheme();
+  if (c.parentElement && typeof ResizeObserver === "function") {
+    new ResizeObserver(() => { if (fitSpecCanvas()) drawSpecBars(Boolean(spec.raf)); }).observe(c.parentElement);
+  }
+  return true;
+}
+function buildSpecBandMap(sampleRate, binCount) {
+  const nyquist = sampleRate / 2;
+  const topHz = Math.min(nyquist, SPEC_MAX_HZ);
+  const minBin = Math.max(1, Math.floor((80 / nyquist) * binCount));
+  const maxBin = Math.min(binCount - 1, Math.max(minBin + 1, Math.round((topHz / nyquist) * binCount)));
+  const span = maxBin - minBin;
+  const starts = new Uint16Array(SPEC_BARS), ends = new Uint16Array(SPEC_BARS);
+  // Scala di frequenza leggermente compressa (t^1.35): più risoluzione su fondamentali e formanti vocali
+  for (let i = 0; i < SPEC_BARS; i++) {
+    const f0 = minBin + Math.pow(i / SPEC_BARS, 1.35) * span;
+    const f1 = minBin + Math.pow((i + 1) / SPEC_BARS, 1.35) * span;
+    const b0 = Math.max(minBin, Math.min(maxBin, Math.floor(f0)));
+    const b1 = Math.max(b0, Math.min(maxBin, Math.ceil(f1) - 1));
+    starts[i] = b0; ends[i] = b1;
+  }
+  spec.bandStart = starts; spec.bandEnd = ends;
+  spec.sampleRate = sampleRate;
+  setText($("specRange"), `0–${(topHz / 1000).toFixed(topHz % 1000 ? 1 : 0)} kHz`);
+}
+function drawSpecBars(active) {
+  if (!ensureSpecCanvas()) return;
+  const g = spec.ctx, w = spec.canvas.width, h = spec.canvas.height;
+  const s = spec.scale, px = Math.max(1, Math.round(s)), cap = 2 * px;
+  const padT = 2 * px, padB = 2 * px, usable = h - padT - padB;
+  const pitch = Math.max(3, Math.floor(w / SPEC_BARS));
+  const gap = Math.min(pitch - 1, 2 * px);
+  const barW = Math.max(1, pitch - gap);
+  const x0 = Math.floor((w - (SPEC_BARS * pitch - gap)) / 2);
+
+  g.fillStyle = spec.bgHex;
+  g.fillRect(0, 0, w, h);
+  g.fillStyle = spec.gridHex;
+  g.fillRect(0, Math.round(h * 0.25), w, px);
+  g.fillRect(0, Math.round(h * 0.50), w, px);
+  g.fillRect(0, Math.round(h * 0.75), w, px);
+
+  // Linea di base a riposo (tacche spente per tutte le 32 bande)
+  g.fillStyle = spec.stubHex;
+  for (let i = 0; i < SPEC_BARS; i++) {
+    g.fillRect(x0 + i * pitch, h - padB - cap, barW, cap);
+  }
+  if (!active) return;
+
+  // Barre verticali accese dal basso verso l'alto
+  g.fillStyle = spec.barGrad;
+  for (let i = 0; i < SPEC_BARS; i++) {
+    const barH = Math.round(spec.bars[i] * usable);
+    if (barH >= 1) g.fillRect(x0 + i * pitch, h - padB - barH, barW, barH);
+  }
+
+  // Segmentazione orizzontale discreta (effetto LED a blocchi stile WMP)
+  g.fillStyle = spec.bgHex;
+  for (let y = h - padB - 3 * px; y > padT; y -= 3 * px) g.fillRect(0, y, w, px);
+
+  // Picchi a caduta (peak caps) sopra ogni barra attiva
+  g.fillStyle = spec.peakHex;
+  for (let i = 0; i < SPEC_BARS; i++) {
+    if (spec.peaks[i] <= 0.03) continue;
+    const peakH = Math.max(Math.round(spec.bars[i] * usable), Math.round(spec.peaks[i] * usable));
+    const peakY = Math.max(padT, h - padB - peakH - cap);
+    g.fillRect(x0 + i * pitch, peakY, barW, cap);
+  }
+}
+function clearSpectrogram() {
+  spec.bars.fill(0); spec.peaks.fill(0); spec.peakHold.fill(0); spec.peakVel.fill(0);
+  drawSpecBars(false);
+}
+function stopSpectrogram(clear = true) {
+  if (spec.raf) { cancelAnimationFrame(spec.raf); spec.raf = 0; }
+  spec.last = 0;
+  if (clear) {
+    spec.buf = null; spec.bandStart = null; spec.bandEnd = null; spec.sampleRate = 0;
+    clearSpectrogram();
+  }
+  setText($("specState"), recording && reelMotionMq.matches ? "reduced motion" : "idle");
+}
+function specTick(now) {
+  spec.raf = 0;
+  if (!recording || !analyser || !ctx || document.hidden || reelMotionMq.matches) return;
+  if (!spec.last || now - spec.last >= SPEC_FRAME_MS) {
+    const dt = spec.last ? Math.min(0.05, (now - spec.last) / 1000) : SPEC_FRAME_MS / 1000;
+    spec.last = now;
+    if (ensureSpecCanvas()) {
+      const bins = analyser.frequencyBinCount;
+      if (!spec.buf || spec.buf.length !== bins) spec.buf = new Uint8Array(bins);
+      if (!spec.bandStart || spec.sampleRate !== ctx.sampleRate) buildSpecBandMap(ctx.sampleRate, bins);
+      analyser.getByteFrequencyData(spec.buf);
+      const buf = spec.buf, starts = spec.bandStart, ends = spec.bandEnd;
+      const bars = spec.bars, peaks = spec.peaks, hold = spec.peakHold, vel = spec.peakVel;
+      for (let i = 0; i < SPEC_BARS; i++) {
+        const b0 = starts[i], b1 = ends[i];
+        let sum = 0, maxV = 0;
+        for (let b = b0; b <= b1; b++) {
+          const v = buf[b];
+          sum += v;
+          if (v > maxV) maxV = v;
+        }
+        const avg = sum / (b1 - b0 + 1);
+        const mixed = maxV * 0.6 + avg * 0.4;
+        const norm = mixed <= 14 ? 0 : Math.pow((mixed - 14) / 241, 0.85);
+        const target = norm > 1 ? 1 : norm;
+        if (target > bars[i]) bars[i] += (target - bars[i]) * 0.72;
+        else bars[i] = Math.max(target, bars[i] - dt * SPEC_BAR_FALL);
+
+        if (bars[i] >= peaks[i]) {
+          peaks[i] = bars[i];
+          hold[i] = SPEC_PEAK_HOLD;
+          vel[i] = 0;
+        } else if (hold[i] > 0) {
+          hold[i] = Math.max(0, hold[i] - dt);
+        } else {
+          vel[i] += SPEC_PEAK_GRAV * dt;
+          peaks[i] = Math.max(bars[i], peaks[i] - vel[i] * dt);
+        }
+      }
+      drawSpecBars(true);
+    }
+  }
+  spec.raf = requestAnimationFrame(specTick);
+}
+function syncSpectrogram() {
+  if (!recording || !analyser) { stopSpectrogram(true); return; }
+  if (reelMotionMq.matches) { stopSpectrogram(true); return; }
+  if (document.hidden) {
+    if (spec.raf) { cancelAnimationFrame(spec.raf); spec.raf = 0; }
+    setText($("specState"), "paused");
+    return;
+  }
+  if (!ensureSpecCanvas()) return;
+  setText($("specState"), "live");
+  if (!spec.raf) { spec.last = 0; spec.raf = requestAnimationFrame(specTick); }
+}
+reelMotionMq.addEventListener("change", syncSpectrogram);
+specColorMq.addEventListener("change", () => { buildSpecTheme(); drawSpecBars(Boolean(spec.raf)); });
 
 // ---- Anteprima del livello da fermo ----
 // Microfono aperto solo se: casella attiva, pannello «Impostazioni di ascolto» aperto, nessuna registrazione
 // in corso o in avvio, scheda visibile. In tutti gli altri casi lo stream viene chiuso subito (spia del microfono spenta).
 const preview = { stream: null, ctx: null, timer: null, gen: 0, device: null };
 function previewWanted() {
-  return $("preview").checked && $("listenOpts").open && !recording && !ui.starting && !ui.flushing
+  return !booting && $("preview").checked && $("listenOpts").open && !recording && !ui.starting && !ui.flushing
          && document.visibilityState === "visible" && !!navigator.mediaDevices?.getUserMedia;
 }
 function stopPreview() {
@@ -978,7 +1789,7 @@ async function syncPreview() {
     });
   } catch (e) {
     if (gen === preview.gen) preview.timer = null;
-    setText($("previewNote"), "Anteprima non disponibile: " + micError(e));
+    setText($("previewNote"), "Preview unavailable: " + micError(e));
     return;
   }
   if (gen !== preview.gen || !previewWanted()) { st.getTracks().forEach(t => t.stop()); if (gen === preview.gen) preview.timer = null; return; }
@@ -999,29 +1810,29 @@ async function listMics() {
   if (!navigator.mediaDevices?.enumerateDevices) return;
   const devices = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audioinput");
   const sel = $("mic"), current = sel.value;
-  sel.innerHTML = '<option value="">Predefinito di sistema</option>';
+  sel.innerHTML = '<option value="">System default</option>';
   devices.forEach((d, i) => {
     if (d.deviceId === "default" || d.deviceId === "communications") return;
     const o = document.createElement("option");
-    o.value = d.deviceId; o.textContent = d.label || `Microfono ${i + 1}`; sel.append(o);
+    o.value = d.deviceId; o.textContent = d.label || `Microphone ${i + 1}`; sel.append(o);
   });
   sel.value = current;
   updateListenSummary();
 }
 // Sintesi delle impostazioni di ascolto, leggibile anche con il pannello chiuso.
 function updateListenSummary() {
-  const mic = ($("mic").selectedOptions[0] || {}).textContent || "Predefinito di sistema";
-  const lang = $("lang").value === "auto" ? "lingua auto" : ($("lang").selectedOptions[0] || {}).textContent || $("lang").value;
-  const parts = [mic, lang, "soglia " + fmtDb(parseFloat($("thr").value))];
-  if ($("prompt").value.trim()) parts.push("contesto impostato");
+  const mic = ($("mic").selectedOptions[0] || {}).textContent || "System default";
+  const lang = $("lang").value === "auto" ? "auto language" : ($("lang").selectedOptions[0] || {}).textContent || $("lang").value;
+  const parts = [mic, lang, "threshold " + fmtDb(parseFloat($("thr").value))];
+  if ($("prompt").value.trim()) parts.push("context set");
   setText($("listenSummary"), "· " + parts.join(" · "));
 }
 function micError(e) {
   switch (e.name) {
-    case "NotFoundError": case "OverconstrainedError": return "Nessun microfono trovato: collegane uno o scegli un altro dispositivo.";
-    case "NotAllowedError": case "SecurityError": return "Permesso al microfono negato: consentilo dall'icona nella barra degli indirizzi e riprova.";
-    case "NotReadableError": return "Il microfono è occupato da un'altra applicazione o non risponde.";
-    default: return "Errore microfono: " + (e.message || e.name);
+    case "NotFoundError": case "OverconstrainedError": return "No microphone found: connect one or choose another device.";
+    case "NotAllowedError": case "SecurityError": return "Microphone permission denied: allow it from the icon in the address bar and try again.";
+    case "NotReadableError": return "The microphone is in use by another application or not responding.";
+    default: return "Microphone error: " + (e.message || e.name);
   }
 }
 function sendConfig() {
@@ -1030,44 +1841,85 @@ function sendConfig() {
     ws.send(JSON.stringify({ type: "config", language: $("lang").value, rms_threshold: thrRms(), initial_prompt: $("prompt").value }));
 }
 async function start() {
-  if (!navigator.mediaDevices?.getUserMedia) { fail("Il browser non supporta l'accesso al microfono (serve http://localhost o https)."); return; }
+  if (recording || ui.starting || ui.flushing || ws || unloading) return;
+  if (!navigator.mediaDevices?.getUserMedia) { fail("This browser does not support microphone access (requires http://localhost or https)."); return; }
+  const gen = ++wsGen;
+  clearTimeout(autoStart.timer); autoStart.timer = null;
+  clearTimeout(flushTimer); flushTimer = null;
   ui.starting = true; clearError(false); renderState();
+  broadcastSession("claim");
   stopPreview();  // un solo stream alla volta: la registrazione prende il posto dell'anteprima
+  let micStream;
   try {
     const deviceId = $("mic").value;
     // Niente soppressione del rumore del browser: taglia consonanti e sillabe deboli e peggiora la fedeltà.
-    stream = await navigator.mediaDevices.getUserMedia({
+    micStream = await navigator.mediaDevices.getUserMedia({
       audio: { deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1,
                echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
-  } catch (e) { ui.starting = false; fail(micError(e)); syncPreview(); return; }
+  } catch (e) {
+    if (gen !== wsGen) return;
+    ui.starting = false; autoStart.armed = false; fail(micError(e)); syncPreview(); return;
+  }
+  if (gen !== wsGen || unloading) { micStream.getTracks().forEach(t => t.stop()); return; }
+  stream = micStream;
+  for (const track of micStream.getAudioTracks()) {
+    track.onended = () => {
+      if (stream !== micStream || !recording || unloading) return;
+      fail("Microphone stream ended unexpectedly.");
+      cleanup();
+    };
+  }
   listMics();
 
+  let ac;
   try {
-    ctx = new AudioContext();
+    ac = new AudioContext();
     const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: "application/javascript" }));
-    await ctx.audioWorklet.addModule(url);
+    await ac.audioWorklet.addModule(url);
     URL.revokeObjectURL(url);
-    const src = ctx.createMediaStreamSource(stream);
+    if (gen !== wsGen || unloading) { ac.close().catch(() => {}); return; }
+    ctx = ac;
+    srcNode = ctx.createMediaStreamSource(stream);
     node = new AudioWorkletNode(ctx, "capture");
-    const mute = ctx.createGain(); mute.gain.value = 0;  // tiene attivo il grafo senza riprodurre audio
-    src.connect(node).connect(mute).connect(ctx.destination);
-  } catch (e) { cleanup(); fail("Impossibile avviare l'elaborazione audio: " + e.message); return; }
+    muteNode = ctx.createGain(); muteNode.gain.value = 0;  // tiene attivo il grafo senza riprodurre audio
+    srcNode.connect(node).connect(muteNode).connect(ctx.destination);
+    // Ramo parallelo passivo per lo spettrogramma: non tocca il flusso verso il worklet né l'uscita audio.
+    try {
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = SPEC_FFT;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.minDecibels = -85;
+      analyser.maxDecibels = -18;
+      srcNode.connect(analyser);
+    } catch { analyser = null; }
+  } catch (e) {
+    if (ac && ac !== ctx) ac.close().catch(() => {});
+    if (gen !== wsGen) return;
+    cleanup(); fail("Could not start audio processing: " + e.message); return;
+  }
+  ensureAudioRunning(ctx);
 
   sessionOffset = lastOffset(); sessionNew = 0;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let wsFailed = false;  // onerror è sempre seguito da onclose: un solo toast per lo stesso guasto
-  ws = new WebSocket(`${proto}://${location.host}/ws`);
-  ws.binaryType = "arraybuffer";
-  ws.onopen = () => {
+  const sock = ws = new WebSocket(`${proto}://${location.host}/ws`);
+  sock.binaryType = "arraybuffer";
+  sock.onopen = () => {
+    if (sock !== ws) { try { sock.close(1000); } catch {} return; }
+    autoStart.retries = 0;
     sendConfig();
     recording = true; ui.starting = false; ui.seg = false; ui.recStart = performance.now();
     clearInterval(ui.recTimer); ui.recTimer = setInterval(renderRecTime, 250);
     clearError(false); renderState();
   };
-  ws.onmessage = (ev) => {
+  sock.onmessage = (ev) => {
+    if (sock !== ws) return;
     let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (m.type === "segment") {
+    if (m.type === "partial") {
+      showPartial(m.text, sessionOffset + (m.offset || 0));
+    } else if (m.type === "segment") {
+      clearPartial();
       sessionNew++;
       addLine(m.text, sessionOffset + m.offset, `${m.language} · ${m.audio_seconds}s audio · ${m.processing_seconds}s`,
               { lang: m.language, end: sessionOffset + m.offset + m.audio_seconds });
@@ -1076,40 +1928,66 @@ async function start() {
     } else if (m.type === "error") {
       fail(m.message);
     } else if (m.type === "flushed") {
-      ws.close(1000);
+      sock.close(1000);
       if (sessionNew && $("auto").checked && canRewrite()) rewrite({ auto: true });
     }
   };
-  ws.onerror = () => { wsFailed = true; fail("Errore di connessione WebSocket con il server."); };
-  ws.onclose = (ev) => {
-    const abnormal = ev.code !== 1000;
-    if (abnormal && recording && !wsFailed) fail(`Connessione chiusa dal server (codice ${ev.code}).`);
+  sock.onerror = () => {
+    if (sock !== ws || unloading) return;
+    wsFailed = true; fail("WebSocket connection error with the server.");
+  };
+  sock.onclose = (ev) => {
+    if (sock !== ws) return;
+    const wasRecording = recording;
+    const abnormal = ev.code !== 1000 && !unloading;
+    if (abnormal && wasRecording && !wsFailed) fail(`Connection closed by the server (code ${ev.code}).`);
     cleanup();
-    if (abnormal) loadHealth();  // server spento? la banda passa a "offline" senza aspettare il prossimo controllo
+    if (abnormal) {
+      if (autoStart.enabled && !autoStart.userStopped) scheduleAutoStartRetry();
+      loadHealth();  // server spento? la banda passa a "offline" senza aspettare il prossimo controllo
+    }
   };
   node.port.onmessage = ({ data }) => {
     setLevel(data.rms);
-    if (ws && ws.readyState === WebSocket.OPEN && recording) ws.send(data.samples.buffer);
+    if (ws === sock && sock.readyState === WebSocket.OPEN && recording && sock.bufferedAmount < 1024 * 1024) {
+      sock.send(data.samples.buffer);
+    }
   };
 }
 function stop() {
   recording = false; ui.flushing = true; ui.seg = false; clearInterval(ui.recTimer);
+  clearTimeout(flushTimer); flushTimer = null;
   stopAudio(); renderState();
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: "flush" }));  // il server trascrive l'ultimo pezzo e risponde "flushed"
-    setTimeout(() => { if (ws && ws.readyState === WebSocket.OPEN) ws.close(1000); }, 30000);
+  const sock = ws;
+  if (sock && sock.readyState === WebSocket.OPEN) {
+    sock.send(JSON.stringify({ type: "flush" }));  // il server trascrive l'ultimo pezzo e risponde "flushed"
+    flushTimer = setTimeout(() => { if (ws === sock && sock.readyState === WebSocket.OPEN) sock.close(1000); }, 30000);
   } else cleanup();
 }
 function stopAudio() {
-  if (node) { node.port.onmessage = null; node.disconnect(); node = null; }
-  if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  if (analyser) { try { analyser.disconnect(); } catch {} analyser = null; }
+  if (srcNode) { try { srcNode.disconnect(); } catch {} srcNode = null; }
+  if (node) { node.port.onmessage = null; try { node.disconnect(); } catch {} node = null; }
+  if (muteNode) { try { muteNode.disconnect(); } catch {} muteNode = null; }
+  if (stream) { stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); stream = null; }
   if (ctx) { ctx.close().catch(() => {}); ctx = null; }
+  stopSpectrogram(true);
   setLevel(null);
 }
 function cleanup() {
+  wsGen++;
+  clearTimeout(flushTimer); flushTimer = null;
   recording = false;
+  clearPartial();
   stopAudio();
+  const sock = ws;
   ws = null;
+  if (sock) {
+    sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+    if (sock.readyState === WebSocket.CONNECTING || sock.readyState === WebSocket.OPEN) {
+      try { sock.close(1000); } catch {}
+    }
+  }
   ui.starting = false; ui.flushing = false; ui.seg = false; clearInterval(ui.recTimer);
   renderState();
   syncPreview();  // a registrazione finita l'anteprima riprende, se il pannello è ancora aperto
@@ -1118,10 +1996,66 @@ function cleanup() {
 // ---------------- eventi ----------------
 function toggleRecording() {
   if ($("toggle").disabled) {
-    toast(ui.flushing ? "Attendi la fine dell'ultimo segmento." : ui.server === "offline" ? "Il server è spento: avvia «python app.py»." : "Server o microfono non ancora pronti.", "info");
+    toast(ui.flushing ? "Wait for the last segment to finish." : ui.server === "offline" ? "The server is offline: start “python app.py”." : "Server or microphone not ready yet.", "info");
     return;
   }
+  // Un gesto manuale prende il controllo: Stop non viene annullato da un riavvio automatico.
+  autoStart.armed = false; autoStart.userStopped = recording;
+  clearTimeout(autoStart.timer); autoStart.timer = null;
   recording ? stop() : start();
+}
+// ---------------- avvio automatico del nastro ----------------
+// Il nastro parte da solo appena il server è online e il modello è caricato (stessa condizione che abilita ● REC),
+// una sola volta per caricamento pagina (e solo nella scheda visibile se nessun'altra scheda sta già registrando);
+// si riarma con backoff solo se la connessione cade per un guasto, non dopo uno Stop manuale.
+// Disattivabile con ?autostart=0 nell'URL.
+const tabId = Math.random().toString(36).slice(2);
+let sessionChan = null;
+function broadcastSession(type) { try { sessionChan?.postMessage({ type, tabId }); } catch {} }
+const autoStart = {
+  enabled: new URLSearchParams(location.search).get("autostart") !== "0",
+  armed: false, userStopped: false, retries: 0, timer: null,
+};
+autoStart.armed = autoStart.enabled;
+try {
+  if (typeof BroadcastChannel !== "undefined") {
+    sessionChan = new BroadcastChannel("pensieve-ws");
+    sessionChan.onmessage = (ev) => {
+      const m = ev.data;
+      if (!m || m.tabId === tabId) return;
+      if (m.type === "probe" && (recording || ui.starting)) broadcastSession("active");
+      else if (m.type === "claim" || m.type === "active") {
+        autoStart.armed = false; clearTimeout(autoStart.timer); autoStart.timer = null;
+      }
+    };
+    broadcastSession("probe");
+  }
+} catch {}
+function scheduleAutoStartRetry() {
+  if (!autoStart.enabled || autoStart.userStopped) return;
+  autoStart.armed = true;
+  clearTimeout(autoStart.timer);
+  const delay = Math.min(10000, 1500 * Math.pow(2, autoStart.retries));
+  autoStart.retries = Math.min(autoStart.retries + 1, 4);
+  autoStart.timer = setTimeout(() => { autoStart.timer = null; maybeAutoStart(); }, delay);
+}
+function maybeAutoStart() {
+  if (booting || unloading || !autoStart.armed || autoStart.timer || document.visibilityState !== "visible") return;
+  if (recording || ws || ui.starting || ui.flushing || $("toggle").disabled) return;
+  if (!navigator.mediaDevices?.getUserMedia) { autoStart.armed = false; return; }
+  autoStart.armed = false;  // un solo tentativo; ws/ui.starting impediscono connessioni doppie
+  start();
+}
+// Senza un gesto dell'utente il browser può creare l'AudioContext sospeso: il worklet non riceve campioni.
+// Si prova a riprenderlo subito; se resta sospeso, il primo clic sulla pagina lo sblocca.
+function ensureAudioRunning(ac) {
+  ac.resume().catch(() => {});
+  setTimeout(() => {
+    if (ac !== ctx || ac.state !== "suspended") return;
+    toast("The browser is holding the microphone audio: click anywhere on the page to start the tape.", "info");
+    const unlock = () => { if (ac === ctx && ac.state === "suspended") ac.resume().catch(() => {}); };
+    document.addEventListener("pointerdown", unlock, { once: true, capture: true });
+  }, 400);
 }
 function selectStyle(id) {
   curStyle = id;
@@ -1150,8 +2084,8 @@ $("penMenuBtn").onclick = (e) => { e.stopPropagation(); setPenMenuOpen($("penMen
 document.addEventListener("click", (e) => { if (!$("penMenu").hidden && !e.target.closest(".menu-wrap")) setPenMenuOpen(false); });
 
 $("rawCopy").onclick = (e) => copy(rawText(), e.target);
-$("rawTxt").onclick = () => lines.length ? download(`trascrizione-${stamp()}.txt`, lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n") + "\n", "text/plain") : toast("Trascrizione vuota.", "info");
-$("rawMd").onclick = () => lines.length ? download(`trascrizione-${stamp()}.md`, "# Trascrizione fedele\n\n" + lines.map(l => `- **${fmt(l.offset)}** ${l.text}`).join("\n") + "\n", "text/markdown") : toast("Trascrizione vuota.", "info");
+$("rawTxt").onclick = () => lines.length ? download(`pensieve-transcript-${stamp()}.txt`, lines.map(l => `[${fmt(l.offset)}] ${l.text}`).join("\n") + "\n", "text/plain") : toast("The transcript is empty.", "info");
+$("rawMd").onclick = () => lines.length ? download(`pensieve-transcript-${stamp()}.md`, "# Verbatim transcript\n\n" + lines.map(l => `- **${fmt(l.offset)}** ${l.text}`).join("\n") + "\n", "text/markdown") : toast("The transcript is empty.", "info");
 // «Svuota» con Annulla per 10 s: l'istantanea resta solo in memoria e scade con il toast,
 // oppure appena arriva nuovo testo (ripristinarla allora mescolerebbe due sessioni).
 const UNDO_MS = 10000;
@@ -1159,15 +2093,15 @@ let clearUndo = null;  // { snap: { lines, pens }, toast }
 function renderTranscript() { $("transcript").innerHTML = ""; lines.forEach(renderLine); updateRawMeta(); refreshPen(); }
 function dropClearUndo() { if (clearUndo) { const t = clearUndo.toast; clearUndo = null; dismissToast(t); } }
 function clearTranscript() {
-  if (recording) { toast("Ferma la registrazione prima di svuotare.", "info"); return; }
-  if (!lines.length && !Object.keys(pens).length) { toast("La trascrizione è già vuota.", "info"); return; }
+  if (recording) { toast("Stop recording before clearing.", "info"); return; }
+  if (!lines.length && !Object.keys(pens).length) { toast("The transcript is already empty.", "info"); return; }
   dropClearUndo();
   const snap = { lines: lines.slice(), pens: { ...pens } }, n = lines.length;
   lines.length = 0; pens = {}; store.set("lines", lines); store.set("pens", pens);
   renderTranscript();
   const entry = { snap, toast: null };
-  entry.toast = toast(`Trascrizione svuotata (${n} segment${n === 1 ? "o" : "i"}).`, "info", {
-    duration: UNDO_MS, action: { label: "Annulla", run: () => undoClear(entry) },
+  entry.toast = toast(`Transcript cleared (${n} segment${n === 1 ? "" : "s"}).`, "info", {
+    duration: UNDO_MS, action: { label: "Undo", run: () => undoClear(entry) },
     onClose: () => { if (clearUndo === entry) clearUndo = null; },
   });
   clearUndo = entry;
@@ -1179,15 +2113,15 @@ function undoClear(entry = clearUndo) {
   lines.length = 0; lines.push(...snap.lines); pens = snap.pens;
   store.set("lines", lines); store.set("pens", pens);
   renderTranscript();
-  toast("Trascrizione e versioni AudioPen ripristinate.", "ok");
+  toast("Transcript and rewrites restored.", "ok");
   return true;
 }
 $("rawClear").onclick = clearTranscript;
 const penText = () => (currentPen() || {}).text || "";
 $("penCopy").onclick = (e) => copy(penText(), e.target);
-$("penTxt").onclick = () => penText() ? download(`audiopen-${curStyle}-${stamp()}.txt`,
-  penText().replace(/^#{1,3}\s+/gm, "").replace(/^(\s*)[-*]\s+\[[ xX]\]\s+/gm, "$1- ").replace(/\*\*(.+?)\*\*/g, "$1") + "\n", "text/plain") : toast("Nessuna versione AudioPen da scaricare.", "info");
-$("penMd").onclick = () => penText() ? download(`audiopen-${curStyle}-${stamp()}.md`, penText() + "\n", "text/markdown") : toast("Nessuna versione AudioPen da scaricare.", "info");
+$("penTxt").onclick = () => penText() ? download(`pensieve-${curStyle}-${stamp()}.txt`,
+  penText().replace(/^#{1,3}\s+/gm, "").replace(/^(\s*)[-*]\s+\[[ xX]\]\s+/gm, "$1- ").replace(/\*\*(.+?)\*\*/g, "$1") + "\n", "text/plain") : toast("No rewrite to download.", "info");
+$("penMd").onclick = () => penText() ? download(`pensieve-${curStyle}-${stamp()}.md`, penText() + "\n", "text/markdown") : toast("No rewrite to download.", "info");
 
 // «Importa file…» accanto ad Avvia: il file è una sorgente alternativa al microfono e parte subito.
 $("importFile").onclick = () => { if (!$("importFile").disabled) $("file").click(); };
@@ -1198,8 +2132,8 @@ $("file").onchange = () => {
 };
 async function transcribeFile(f) {
   if (ui.busy.has("file")) return;
-  $("fileResult").textContent = `Trascrizione di «${f.name}» in corso…`;
-  setBusy("file", `trascrizione del file «${f.name}»…`);
+  $("fileResult").textContent = `Transcribing “${f.name}”…`;
+  setBusy("file", `transcribing file “${f.name}”…`);
   try {
     const q = new URLSearchParams({ language: $("lang").value });
     if ($("prompt").value.trim()) q.set("initial_prompt", $("prompt").value.trim());
@@ -1207,11 +2141,11 @@ async function transcribeFile(f) {
     const base = lastOffset();
     for (const s of j.segments) addLine(s.text, base + s.start, `${f.name} · ${j.language}`, { lang: j.language, end: base + s.end });
     $("fileResult").textContent = j.segments.length
-      ? `«${f.name}»: ${j.audio_seconds}s di audio trascritti in ${j.processing_seconds}s e aggiunti alla trascrizione.`
-      : `«${f.name}»: nessun parlato rilevato.`;
+      ? `“${f.name}”: ${j.audio_seconds}s of audio transcribed in ${j.processing_seconds}s and added to the transcript.`
+      : `“${f.name}”: no speech detected.`;
     clearBusy("file");
     if (j.segments.length && $("auto").checked && canRewrite()) rewrite({ auto: true });
-  } catch (e) { $("fileResult").textContent = ""; fail("Trascrizione del file non riuscita: " + e.message); }
+  } catch (e) { $("fileResult").textContent = ""; fail("File transcription failed: " + e.message); }
   finally { clearBusy("file"); }
 }
 navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
@@ -1253,7 +2187,7 @@ function notePayload() {
 }
 function hasNote() {
   if (lines.length || currentPen()) return true;
-  toast("Niente da salvare: registra o trascrivi prima qualcosa.", "info");
+  toast("Nothing to save: record or transcribe something first.", "info");
   return false;
 }
 async function withBusy(btn, label, fn) {
@@ -1270,41 +2204,41 @@ function updateObsDest() {
   const vault = $("obsVault").value.trim(), sub = $("obsSub").value.trim().replace(/^[\\/]+|[\\/]+$/g, "");
   const el = $("obsDest");
   if (!vault) {
-    el.textContent = "→ vault non impostato: Ctrl+S scarica il .md"; el.title = ""; el.classList.add("unset");
+    el.textContent = "→ no vault set: Ctrl+S downloads the .md"; el.title = ""; el.classList.add("unset");
   } else {
     const name = vault.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || vault;
     el.textContent = "→ " + name + (sub ? "/" + sub : "");
     el.title = vault + (sub ? " → " + sub : ""); el.classList.remove("unset");
   }
   const btn = $("penSave");
-  if (!btn.disabled) btn.textContent = vault ? "Salva nel Vault" : "Scarica nota .md";
-  btn.title = (vault ? "Salva la nota nel vault Obsidian" : "Vault non impostato: scarica la nota Obsidian in .md") + " (Ctrl+S)";
+  if (!btn.disabled) btn.textContent = vault ? "Save to vault" : "Download note .md";
+  btn.title = (vault ? "Save the note to the Obsidian vault" : "No vault set: download the Obsidian note as .md") + " (Ctrl+S)";
 }
 async function obsidianSave(btn = $("obsSave")) {
   if (!hasNote()) return;
   const vault = $("obsVault").value.trim();
   if (!vault) {
     $("obsPanel").open = true; $("obsVault").focus();
-    toast("Indica il percorso del vault Obsidian, oppure usa «Scarica .md Obsidian».", "info");
+    toast("Enter the Obsidian vault path, or use “Download Obsidian .md”.", "info");
     return;
   }
   persistObsidian();
-  await withBusy(btn, "Salvataggio…", async () => {
+  await withBusy(btn, "Saving…", async () => {
     try {
       const r = await api("/api/obsidian/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...notePayload(), vault_path: vault, subfolder: $("obsSub").value.trim() }),
       });
       rememberTags();
-      $("obsResult").textContent = "Salvata: " + r.path;
-      toast("Nota salvata nel vault: " + r.relative_path, "ok");
-    } catch (e) { fail("Salvataggio nel vault non riuscito: " + e.message); }
+      $("obsResult").textContent = "Saved: " + r.path;
+      toast("Note saved to vault: " + r.relative_path, "ok");
+    } catch (e) { fail("Saving to the vault failed: " + e.message); }
   });
 }
 async function obsidianDownload(btn = $("obsDownload")) {
   if (!hasNote()) return;
   persistObsidian();
-  await withBusy(btn, "Preparazione…", async () => {
+  await withBusy(btn, "Preparing…", async () => {
     try {
       // Stesso generatore del salvataggio nel vault: il file scaricato è identico.
       const r = await api("/api/obsidian/markdown", {
@@ -1312,14 +2246,14 @@ async function obsidianDownload(btn = $("obsDownload")) {
       });
       download(r.filename, r.markdown, "text/markdown");
       rememberTags();
-      $("obsResult").textContent = "Scaricata: " + r.filename;
-    } catch (e) { fail("Creazione del Markdown non riuscita: " + e.message); }
+      $("obsResult").textContent = "Downloaded: " + r.filename;
+    } catch (e) { fail("Creating the Markdown failed: " + e.message); }
   });
 }
 async function loadObsidianConfig() {
   let cfg = { vault_path: "", subfolder: "Inbox/Voice Notes" };
-  try { cfg = await api("/api/obsidian/config"); } catch (e) { console.warn("Config Obsidian non disponibile:", e.message); }
-  $("obsSub").placeholder = cfg.subfolder || "radice del vault";
+  try { cfg = await api("/api/obsidian/config"); obsInit = true; } catch (e) { if (!booting) console.warn("Obsidian config unavailable:", e.message); }
+  $("obsSub").placeholder = cfg.subfolder || "vault root";
   if (cfg.vault_path) $("obsVault").placeholder = cfg.vault_path;
   // Ciò che l'utente ha salvato nel browser vince sui valori predefiniti del server.
   $("obsVault").value = store.get("obsVault", null) ?? cfg.vault_path ?? "";
@@ -1334,8 +2268,14 @@ for (const id of ["obsVault", "obsSub"]) $(id).addEventListener("input", updateO
 // Chiave nuova: la precedente («obsOpen») valeva true per tutti perché il pannello partiva aperto.
 $("obsPanel").addEventListener("toggle", () => store.set("obsPanelOpen", $("obsPanel").open));
 $("listenOpts").addEventListener("toggle", () => { store.set("listenOpen", $("listenOpts").open); syncPreview(); });
-document.addEventListener("visibilitychange", syncPreview);
-window.addEventListener("pagehide", stopPreview);
+document.addEventListener("visibilitychange", () => { syncPreview(); syncSpectrogram(); if (document.visibilityState === "visible") maybeAutoStart(); });
+window.addEventListener("pagehide", () => {
+  unloading = true;
+  clearTimeout(autoStart.timer); autoStart.timer = null;
+  stopPreview();
+  cleanup();
+});
+window.addEventListener("pageshow", () => { unloading = false; });
 
 // ---------------- scorciatoie da tastiera ----------------
 const STYLE_KEYS = ["fedele", "pulizia", "nota", "punti"];
@@ -1353,7 +2293,7 @@ document.addEventListener("click", (e) => { if (!$("keys").hidden && !e.target.c
 
 let spaceHandled = false;
 document.addEventListener("keydown", (e) => {
-  if (e.isComposing || e.defaultPrevented) return;
+  if (booting || e.isComposing || e.defaultPrevented) return;
   const typing = isTextField(e.target);
   const ctrl = e.ctrlKey || e.metaKey;
   const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
@@ -1368,8 +2308,8 @@ document.addEventListener("keydown", (e) => {
   if (ctrl && !e.altKey && !e.shiftKey && e.key === "Enter") {
     e.preventDefault();
     if (e.repeat) return;
-    if (!rawText()) toast("Non c'è ancora una trascrizione da riscrivere.", "info");
-    else if (!canRewrite()) toast("LLM locale non pronto: avvia Ollama o scegli lo stile Fedele (Alt+1).", "warn");
+    if (!rawText()) toast("There is no transcript to rewrite yet.", "info");
+    else if (!canRewrite()) toast("Local LLM not ready: start Ollama or choose the Verbatim style (Alt+1).", "warn");
     else rewrite();
     return;
   }
@@ -1387,12 +2327,12 @@ document.addEventListener("keydown", (e) => {
   }
   if (ctrl && e.shiftKey && !e.altKey && e.code === "KeyC") {
     e.preventDefault();
-    if (!e.repeat) copy(penText(), $("penCopy"), "Copiato: versione AudioPen");
+    if (!e.repeat) copy(penText(), $("penCopy"), "Copied: rewrite");
     return;
   }
   if (e.ctrlKey && e.altKey && !e.shiftKey && e.code === "KeyC") {
     e.preventDefault();
-    if (!e.repeat) copy(rawText(), $("rawCopy"), "Copiato: trascrizione fedele");
+    if (!e.repeat) copy(rawText(), $("rawCopy"), "Copied: verbatim transcript");
     return;
   }
   if (e.altKey && !ctrl && !e.shiftKey && /^Digit[1-4]$/.test(e.code)) {
@@ -1440,7 +2380,7 @@ function renderLogBadge() {
   const b = $("logBadge"), n = logState.unread;
   b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n);
   b.classList.toggle("err", logState.unreadErr);
-  b.title = n ? `${n} avvisi o errori non letti` : "";
+  b.title = n ? `${n} unread warning${n === 1 ? "" : "s"} or error${n === 1 ? "" : "s"}` : "";
 }
 function trimLog() {
   const el = $("log");
@@ -1467,12 +2407,12 @@ function appendLogEntry(e) {
   $("log").append(row); trimLog();
   if (row.hidden) return;
   if (logState.stick) logScrollToEnd();
-  else { logState.pending++; $("logJump").textContent = logState.pending === 1 ? "↓ 1 nuova riga" : `↓ ${logState.pending} nuove righe`; $("logJump").hidden = false; }
+  else { logState.pending++; $("logJump").textContent = logState.pending === 1 ? "↓ 1 new line" : `↓ ${logState.pending} new lines`; $("logJump").hidden = false; }
 }
 function handleLogEntry(e) {
   if (e.id <= logState.lastId) return;  // già ricevuta (ripresa dopo una riconnessione)
   if (logState.lastId && e.id > logState.lastId + 1)
-    appendLogMark(`… ${e.id - logState.lastId - 1} righe non ricevute (uscite dal buffer del server o scartate per lentezza)`);
+    appendLogMark(`… ${e.id - logState.lastId - 1} lines not received (dropped from the server buffer or skipped as too slow)`);
   logState.lastId = e.id;
   appendLogEntry(e);
   if (logPanelVisible()) markLogSeen();
@@ -1484,22 +2424,22 @@ function connectLogs() {
   if (logState.es) return;
   clearInterval(logState.pollTimer); logState.pollTimer = null;
   clearTimeout(logState.retryTimer);
-  setLogConn("busy", "connessione…");
+  setLogConn("busy", "connecting…");
   const es = logState.es = new EventSource("/api/logs/stream");
   es.addEventListener("hello", (ev) => {
     let h; try { h = JSON.parse(ev.data); } catch { return; }
-    if (logState.boot && h.boot !== logState.boot) { appendLogMark("— server riavviato —"); logState.lastId = 0; }
+    if (logState.boot && h.boot !== logState.boot) { appendLogMark("— server restarted —"); logState.lastId = 0; }
     logState.boot = h.boot;
-    setLogConn("ok", "in diretta");
+    setLogConn("ok", "live");
   });
-  es.addEventListener("log", (ev) => { try { handleLogEntry(JSON.parse(ev.data)); } catch (err) { console.warn("Riga di log non valida", err); } });
-  es.addEventListener("bye", () => { appendLogMark("— il server si sta arrestando —"); setLogConn("busy", "server arrestato, riconnessione…"); });
+  es.addEventListener("log", (ev) => { try { handleLogEntry(JSON.parse(ev.data)); } catch (err) { console.warn("Invalid log line", err); } });
+  es.addEventListener("bye", () => { appendLogMark("— server is shutting down —"); setLogConn("busy", "server stopped, reconnecting…"); });
   es.onerror = () => {
     if (es.readyState === EventSource.CLOSED) {
       // Risposta non valida (es. 403): EventSource non riprova da solo.
-      logState.es = null; setLogConn("error", "stream non disponibile, nuovo tentativo tra 5 s");
+      logState.es = null; setLogConn("error", "stream unavailable, retrying in 5 s");
       logState.retryTimer = setTimeout(connectLogs, 5000);
-    } else setLogConn("busy", "riconnessione…");
+    } else setLogConn("busy", "reconnecting…");
   };
 }
 // Finché lo stream non è mai stato aperto basta un controllo leggero per il contatore di avvisi ed errori.
